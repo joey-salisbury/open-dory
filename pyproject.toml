@@ -1,0 +1,110 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-dory"
+version = "0.1.0rc1"
+description = "OpenDory: an independent, unofficial Python SDK for the CHASING DORY ROV"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Joey Salisbury" },
+]
+keywords = ["chasing", "dory", "rov", "underwater", "robotics", "sdk"]
+dependencies = ["pymavlink>=2.4.50"]
+
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+
+[project.scripts]
+opendory-pilot = "open_dory.apps.pilot.app:main"
+
+[project.urls]
+Homepage = "https://github.com/joey-salisbury/open-dory"
+Repository = "https://github.com/joey-salisbury/open-dory"
+Issues = "https://github.com/joey-salisbury/open-dory/issues"
+Documentation = "https://github.com/joey-salisbury/open-dory/tree/main/docs"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.2",
+    "black==26.12.0",
+    "ruff==0.17.7",
+    "mypy==2.4.1",
+    "build>=1.6",
+    "wheel>=0.48",
+    "setuptools>=77.0",
+    "twine>=7.0",
+]
+diagnostic = [
+    "pymavlink>=2.4.50",
+]
+mavlink = [
+    "pymavlink>=2.4.50",
+]
+client = [
+    "pymavlink>=2.4.50",
+]
+video = [
+    "av>=19.0.2",
+    "numpy>=2.5.5",
+]
+examples = [
+    "opencv-python>=4.0",
+]
+piloting = [
+    "pygame-ce==2.5.8",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["open_dory*"]
+
+[tool.setuptools.package-data]
+open_dory = ["py.typed"]
+
+[tool.black]
+line-length = 88
+target-version = ['py312']
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "N", "UP"]
+ignore = ["E501", "UP045", "UP007", "UP006", "UP035", "UP046", "UP047"]
+# Retain the accepted implementation's annotation spelling. Modernization is
+# unrelated to release preparation; correctness/import/style checks remain active.
+
+[tool.mypy]
+python_version = "3.12"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+files = ["src", "examples", "tools"]
+explicit_package_bases = true
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["pymavlink.*", "av.*", "pygame.*", "cv2.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: tests that exercise real SDK subsystems (PyAV, etc.) without hardware",
+    "hardware: tests that require a physical ROV",
+]

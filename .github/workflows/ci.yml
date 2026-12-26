@@ -1,0 +1,60 @@
+name: Offline SDK verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: '3.12'}
+          - {os: ubuntu-latest, python: '3.13'}
+          - {os: ubuntu-latest, python: '3.14'}
+          - {os: windows-latest, python: '3.14'}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e ".[dev,client,video,piloting]"
+      - run: python -m pip check
+      - run: python tools/generate_fixtures.py --check
+      - run: python tools/run_offline_tests.py
+      # Integration tests use real in-memory PyAV; OpenCV is not installed.
+      - run: python tools/run_offline_tests.py tests/test_video_integration.py
+      - run: python -m build --no-isolation
+      - run: python -m twine check --strict dist/*
+      - run: python tools/check_release.py dist
+      - run: python tools/verify_install.py dist --core-only
+      - run: python tools/verify_install.py dist
+
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - run: python -m pip install -e ".[dev,client,video,piloting]"
+      - run: python -m black --check src tests examples tools
+      - run: python -m ruff check --no-cache src tests examples tools
+      - run: python -m mypy
