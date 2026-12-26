@@ -119,7 +119,9 @@ class UdpMavlinkTransport(MavlinkTransport):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             try:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                exclusive_addr_use = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+                if exclusive_addr_use is not None:
+                    sock.setsockopt(socket.SOL_SOCKET, exclusive_addr_use, 1)
             except (AttributeError, OSError):
                 pass
             sock.bind((self._bind_address, self._port))
