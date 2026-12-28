@@ -112,6 +112,11 @@ opendory-pilot --transport memory --input gamepad --monitor-input --monitor-seco
 
 ## Source installation and other examples
 
+See [Pilot profiles and pitch adjustment](docs/PILOT_CONTROLS.md) for movement
+bounds, pitch sensitivity versus range, offline rehearsal and proposed supervised
+comparisons. Acceptance remains the default; Normal and High are unvalidated
+candidates, not newly accepted hardware operating envelopes.
+
 To run this checkout's pilot or contribute, activate a virtual environment, then:
 
 ```bash

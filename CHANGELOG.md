@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Pilot: add opt-in Normal (200/200/100) and High (400/400/200) movement profiles,
+  awaiting physical acceptance; Acceptance remains the default and Precision is retained.
+- Explain independent pitch sensitivity/range in CLI help, status and operator
+  guidance; preserve SDK defaults, bounds, encoding and retained-control safeguards.
+- Add offline profile propagation, shaping, pitch rate/saturation/release/reset
+  and wider-profile safeguard regressions. No hardware execution or calibration changes.
+
 - Reference pilot: consistent bounded healthy-session disarm on exit and
   recoverable exceptions, independent cleanup and distinct failure reporting.
 - Default per-user rotating pilot diagnostics, with override/disable options.

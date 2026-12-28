@@ -27,9 +27,9 @@ def no_sockets(monkeypatch):
 class Motors:
     """Use actual continuous policy with a deterministic clock for application input."""
 
-    def __init__(self):
+    def __init__(self, config=None):
         self.at = 100.0
-        self.runtime = ContinuousRuntime(ControlConfig(), authorize=True)
+        self.runtime = ContinuousRuntime(config or ControlConfig(), authorize=True)
         self.runtime.clock = lambda: self.at
         self.runtime.observed_at = self.at
         self.led_calls = 0
@@ -71,9 +71,10 @@ def step(logic, **kwargs):
     logic.step(sample, sample.at)
 
 
-def armed():
-    m = Motors()
-    logic = PilotLogic(m, Profile())
+def armed(profile=None):
+    profile = profile or Profile()
+    m = Motors(profile.control)
+    logic = PilotLogic(m, profile)
     step(logic)
     step(logic, start=True)
     assert m.status.transition.phase == "ARMING"

@@ -9,6 +9,14 @@ from typing import Any, Optional
 from open_dory.exceptions import AuthorizationRequiredError
 from open_dory.motors import ControlConfig, ControlToken, MovementIntent, PitchUpdate
 
+# Application choices in surge/heave/yaw order, not SDK defaults or safe envelopes.
+PROFILE_BOUNDS = {
+    "acceptance": (60, 60, 40),
+    "precision": (30, 30, 20),
+    "normal": (200, 200, 100),
+    "high": (400, 400, 200),
+}
+
 
 @dataclass(frozen=True)
 class Profile:

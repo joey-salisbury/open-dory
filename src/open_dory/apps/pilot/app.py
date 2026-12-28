@@ -28,7 +28,7 @@ from open_dory.apps.pilot._diagnostics import (
     log_health,
     log_sinks,
 )
-from open_dory.apps.pilot._logic import PilotLogic, Profile
+from open_dory.apps.pilot._logic import PROFILE_BOUNDS, PilotLogic, Profile
 from open_dory.apps.pilot._motor import initialize
 from open_dory.apps.pilot._shutdown import disarm_before_close
 from open_dory.apps.pilot._window import PilotWindow
@@ -123,14 +123,31 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(f"--authorize-{name}", action="store_true")
     p.add_argument("--bind-address", default="0.0.0.0")
     p.add_argument(
-        "--profile", choices=("acceptance", "precision", "custom"), default="acceptance"
+        "--profile",
+        choices=(*PROFILE_BOUNDS, "custom"),
+        default="acceptance",
+        help="symmetric surge/heave/yaw RC bounds: acceptance=60/60/40 (default), "
+        "precision=30/30/20, normal=200/200/100, high=400/400/200; "
+        "normal/high await physical acceptance; movement profile does not change pitch",
     )
     p.add_argument("--bounds", type=int, nargs=3, metavar=("SURGE", "HEAVE", "YAW"))
     p.add_argument("--gains", type=float, nargs=3, default=(1, 1, 1))
     p.add_argument("--deadzone", type=float, nargs=3, default=(0.15, 0.15, 0.15))
     p.add_argument("--exponent", type=float, default=1)
-    p.add_argument("--pitch-delta", type=int, default=100)
-    p.add_argument("--pitch-rate", type=float, default=0.4)
+    p.add_argument(
+        "--pitch-delta",
+        type=int,
+        default=100,
+        help="maximum commanded ch2 pitch offset in RC units, 1..230 (default: 100); not degrees",
+    )
+    p.add_argument(
+        "--pitch-rate",
+        type=float,
+        default=0.4,
+        help="trigger adjustment sensitivity in normalized units/second, >0..2 "
+        "(default: 0.4); full-trigger RC rate = pitch-rate * pitch-delta; "
+        "0.8 with delta 100 is an unvalidated candidate, not a range change",
+    )
     p.add_argument("--pitch-polarity", type=int, choices=(-1, 1), default=1)
     p.add_argument("--trigger-deadzone", type=float, default=0.05)
     p.add_argument(
@@ -165,8 +182,16 @@ def status_lines(
         f"NEXT: {logic.reason}",
         f"RETAINED COMMANDED PITCH {state.commanded_pitch:+.3f} "
         f"ch2/ch8={state.pitch_channels} (not measured angle)",
+        f"Bounds S/H/Y +/-{profile.control.surge.positive}/{profile.control.heave.positive}/{profile.control.yaw.positive} RC; "
+        f"pitch max +/-{profile.control.pitch_delta} RC, rate {profile.pitch_rate:g}/s "
+        f"({profile.pitch_rate * profile.control.pitch_delta:g} RC/s full trigger)",
         f"LED commanded={'ON' if state.commanded_led else 'OFF'}  A toggles / "
-        f"authorization={client.capabilities['led'].authorized}  profile={profile.name}",
+        f"authorization={client.capabilities['led'].authorized}  profile={profile.name}"
+        + (
+            " (awaiting physical acceptance)"
+            if profile.name in ("normal", "high")
+            else ""
+        ),
         f"Intent {tuple(round(v, 2) for v in logic.intent)}  "
         f"last RC {state.last_transmitted_axes}  owner={state.owner}",
         f"Video age={age if age is None else round(age, 2)}s "
@@ -413,8 +438,8 @@ def main(argv: Optional[list[str]] = None) -> int:
             and not args.bounds
         ):
             raise ValueError("--bounds and --profile custom must be used together")
-        limits = args.bounds or (
-            (30, 30, 20) if args.profile == "precision" else (60, 60, 40)
+        limits = (
+            args.bounds if args.bounds is not None else PROFILE_BOUNDS[args.profile]
         )
         config = ControlConfig(
             surge=AxisConfig(limits[0], limits[0]),

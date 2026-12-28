@@ -57,6 +57,15 @@ operating envelope and compatibility claims below.
 
 ## Automated software checks
 
+The offline Pilot profile refinement passed **497 public tests** on Windows
+CPython 3.14.11 using the socket-blocked launcher, with eight existing PyAV
+deprecation warnings. Black, Ruff and MyPy passed. New coverage exercises named
+profile propagation into memory runtime, movement/pitch/light composition, shaping,
+pitch rate versus range, saturation, release/reset and retained safeguards. Normal
+and High, the proposed faster pitch setting and wider pitch range have **not**
+received physical acceptance. The Pilot default remains Acceptance. See
+[settings and proposed supervised comparison](PILOT_CONTROLS.md).
+
 The pilot shutdown/diagnostics update passed **451 public tests** on Windows
 CPython 3.14.11 (PyAV 19.1.0), including **107 focused tests** for pilot failures,
 cleanup, freshness/native loss, scheduling and video separation. Eight existing
