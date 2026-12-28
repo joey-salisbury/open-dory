@@ -13,6 +13,8 @@ from open_dory.motors import AxisConfig, ControlConfig, PitchUpdate
 from tests.test_continuous_pilot import Window, armed, step
 
 EXPECTED_BOUNDS = {
+    "fine": (120, 120, 60),
+    "cruise": (400, 400, 200),
     "acceptance": (60, 60, 40),
     "precision": (30, 30, 20),
     "normal": (200, 200, 100),
@@ -60,7 +62,9 @@ def test_defaults_and_pitch_cli_are_independent(monkeypatch):
         app, "run", lambda args, profile: (captured.append(profile) or 0, {})
     )
     assert app.main(["--no-log-file"]) == 0
-    assert captured[-1] == Profile()
+    assert captured[-1].name == "fine"
+    assert captured[-1].control.heave.positive == 120
+    assert captured[-1].runtime_control.heave.positive == 400
     assert ControlConfig() == Profile().control
     assert (
         app.main(

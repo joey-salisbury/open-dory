@@ -73,7 +73,7 @@ def step(logic, **kwargs):
 
 def armed(profile=None):
     profile = profile or Profile()
-    m = Motors(profile.control)
+    m = Motors(profile.runtime_control)
     logic = PilotLogic(m, profile)
     step(logic)
     step(logic, start=True)
@@ -396,7 +396,7 @@ def test_status_disarmed_pitch_and_led_always_visible():
 def test_controller_axes_triggers_a_reset_and_focus_boundary():
     pg = MagicMock()
     pg.event.get.return_value = []
-    pg.key.get_pressed.return_value = {pg.K_ESCAPE: False}
+    pg.key.get_pressed.return_value = {pg.K_ESCAPE: False, pg.K_m: False}
     window = PilotWindow.__new__(PilotWindow)
     window.pg, window.source, window.device = pg, "gamepad", MagicMock()
     window.device.attached.return_value = True
@@ -412,11 +412,13 @@ def test_controller_axes_triggers_a_reset_and_focus_boundary():
         pg.CONTROLLER_BUTTON_A,
         pg.CONTROLLER_BUTTON_RIGHTSTICK,
         pg.CONTROLLER_BUTTON_START,
+        pg.CONTROLLER_BUTTON_Y,
     )
     sample = window.poll()
     assert sample.axes == pytest.approx((1, -1, 16384 / 32767))
     assert sample.pitch_up == 1 and sample.pitch_down == 0
     assert sample.start and sample.led_toggle and sample.pitch_reset
+    assert sample.profile_toggle
     window.device.attached.return_value = False
     assert not window.poll().connected
 
@@ -524,9 +526,10 @@ def test_keyboard_pitch_light_reset_no_deadman():
         "K_q",
         "K_c",
         "K_l",
+        "K_m",
     )
     keys = {getattr(pg, name): False for name in names}
-    for name in ("K_w", "K_r", "K_d", "K_e", "K_c", "K_l"):
+    for name in ("K_w", "K_r", "K_d", "K_e", "K_c", "K_l", "K_m"):
         keys[getattr(pg, name)] = True
     pg.key.get_pressed.return_value = keys
     window = PilotWindow.__new__(PilotWindow)
@@ -534,6 +537,7 @@ def test_keyboard_pitch_light_reset_no_deadman():
     sample = window.poll()
     assert sample.axes == (1, 1, 1)
     assert sample.pitch_up == 1 and sample.pitch_reset and sample.led_toggle
+    assert sample.profile_toggle
 
 
 def test_startup_failure_local_cleanup(monkeypatch):

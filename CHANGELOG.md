@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased — in-session Pilot sensitivity
+
+- Propose Fine Control 120/120/60 as ordinary Pilot startup; Cruise 400/400/200
+  uses existing SDK bounds. Y/M toggles without replacing session or authority;
+  increases wait for fresh movement-stick neutral and preserve pitch/lighting.
+- Retain Acceptance, Precision, Normal, High and custom commissioning ceilings;
+  no silent expansion. Expose active/pending mode and actual scaling in reports.
+- Keep pitch sensitivity/range independent, configurable and physically qualified:
+  delta 100/rate 0.8 and subsequent delta 200/rate 0.4 both command nominal 80 RC/s.
+- Connection/recovery remains a separate Critical release blocker (#54).
+
 ## Unreleased
 
 - Pilot: add opt-in Normal (200/200/100) and High (400/400/200) movement profiles,

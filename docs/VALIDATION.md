@@ -1,5 +1,22 @@
 # Compatibility, validation and limitations
 
+## December 28 in-session profiles (offline only)
+
+- Windows CPython 3.14.11: **512 passed**, 8 existing PyAV deprecation warnings,
+  through the pre-collection socket-blocked offline runner.
+- Black, Ruff and configured MyPy pass (47 source files).
+- Wheel/sdist, exact archive payload and local documentation links verified;
+  installed console/source launchers pass outside checkout with sockets blocked.
+  Source/wheel/installed SDK bytes match. Validation shares existing dependencies,
+  not a clean dependency-resolution installation.
+- Added Fine/Cruise neutral/pending/decrease/held-button/disarmed switching,
+  retained pitch/light/token, original timestamp/expiry and commissioning-ceiling
+  checks. Existing shaping, command bounds and revocation tests remain passing.
+- **No physical profile or pitch acceptance.** Fine Control startup is a proposal;
+  pitch delta 100/rate 0.8 and delta 200/rate 0.4 remain separate configurable
+  assessments, not physically validated defaults. See [controls](PILOT_CONTROLS.md).
+- Critical connection/recovery release blocker #54 is separate from this feature.
+
 ## Compatibility
 
 | Area | Evidence |

@@ -26,7 +26,7 @@ class PilotWindow:
         pygame.font.init()
         pygame.joystick.init()
         controller.init()
-        self.screen = pygame.display.set_mode((960, 760))
+        self.screen = pygame.display.set_mode((1100, 840))
         pygame.display.set_caption("OpenDory — MEMORY unless explicitly authorized UDP")
         self.font = pygame.font.Font(None, 24)
         self.heading = pygame.font.Font(None, 30)
@@ -75,6 +75,7 @@ class PilotWindow:
         start = reset = led = False
         pitch_up = pitch_down = 0.0
         disarm = bool(keys[pg.K_ESCAPE])
+        profile_toggle = bool(keys[pg.K_m])
         try:
             if self.source == "gamepad":
                 attached = bool(self.device.attached())
@@ -93,6 +94,7 @@ class PilotWindow:
                 disarm |= bool(self.device.get_button(pg.CONTROLLER_BUTTON_B))
                 reset = bool(self.device.get_button(pg.CONTROLLER_BUTTON_RIGHTSTICK))
                 led = bool(self.device.get_button(pg.CONTROLLER_BUTTON_A))
+                profile_toggle |= bool(self.device.get_button(pg.CONTROLLER_BUTTON_Y))
                 pitch_up = max(0.0, axis(pg.CONTROLLER_AXIS_TRIGGERRIGHT))
                 pitch_down = max(0.0, axis(pg.CONTROLLER_AXIS_TRIGGERLEFT))
             elif self.source == "keyboard":
@@ -130,6 +132,7 @@ class PilotWindow:
             connected=attached,
             interrupted=interrupted,
             quit=quit_requested,
+            profile_toggle=profile_toggle,
         )
 
     def draw(self, frame: Any, lines: list[str]) -> None:
@@ -147,7 +150,7 @@ class PilotWindow:
             text: self.text_cache[text] for text in lines if text in self.text_cache
         }
         for i, text in enumerate(lines):
-            prominent = text.startswith("NEXT:")
+            prominent = text.startswith(("NEXT:", "MODE:"))
             if text not in self.text_cache:
                 self.text_cache[text] = (
                     self.heading if prominent else self.font

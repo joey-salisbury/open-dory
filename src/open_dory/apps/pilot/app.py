@@ -125,8 +125,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--profile",
         choices=(*PROFILE_BOUNDS, "custom"),
-        default="acceptance",
-        help="symmetric surge/heave/yaw RC bounds: acceptance=60/60/40 (default), "
+        default="fine",
+        help="symmetric surge/heave/yaw RC bounds: fine=120/120/60 (proposed default), "
+        "cruise=400/400/200; acceptance=60/60/40, "
         "precision=30/30/20, normal=200/200/100, high=400/400/200; "
         "normal/high await physical acceptance; movement profile does not change pitch",
     )
@@ -180,13 +181,16 @@ def status_lines(
         f"{'MEMORY / SYNTHETIC' if state.simulated else 'UDP'}  {vehicle.state}  "
         f"{state.transition.phase}  observed armed={state.observed_armed} age={state.observed_age:.2f}s",
         f"NEXT: {logic.reason}",
+        f"MODE: {dict(fine='FINE CONTROL', cruise='CRUISE').get(logic.mode, logic.mode.upper())} "
+        f"S/H/Y +/-{'/'.join(str(b[1]) for b in logic.bounds)} RC | Y / M toggles | "
+        f"{logic.profile_feedback}",
         f"RETAINED COMMANDED PITCH {state.commanded_pitch:+.3f} "
         f"ch2/ch8={state.pitch_channels} (not measured angle)",
-        f"Bounds S/H/Y +/-{profile.control.surge.positive}/{profile.control.heave.positive}/{profile.control.yaw.positive} RC; "
+        f"Active bounds S/H/Y +/-{'/'.join(str(b[1]) for b in logic.bounds)} RC; "
         f"pitch max +/-{profile.control.pitch_delta} RC, rate {profile.pitch_rate:g}/s "
         f"({profile.pitch_rate * profile.control.pitch_delta:g} RC/s full trigger)",
         f"LED commanded={'ON' if state.commanded_led else 'OFF'}  A toggles / "
-        f"authorization={client.capabilities['led'].authorized}  profile={profile.name}"
+        f"authorization={client.capabilities['led'].authorized}  launch profile={profile.name}"
         + (
             " (awaiting physical acceptance)"
             if profile.name in ("normal", "high")
@@ -213,7 +217,9 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
     ready = threading.Event()
     errors: deque[str] = deque(maxlen=16)
     report: dict[str, Any] = dict(
-        simulated=args.transport == "memory", profile=asdict(profile)
+        simulated=args.transport == "memory",
+        profile=asdict(profile),
+        runtime_control=asdict(profile.runtime_control),
     )
     samples: deque[dict[str, Any]] = deque(maxlen=128)
     timing = dict(poll=0.0, control=0.0, display=0.0, cycle=0.0)
@@ -241,7 +247,7 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
                 try:
                     initialize(
                         client,
-                        profile.control,
+                        profile.runtime_control,
                         authorize_led=args.authorize_led or args.transport == "memory",
                     )
                 except Exception as exc:
@@ -365,6 +371,8 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
         if client is not None:
             log_health(client, video)
             if logic is not None:
+                report["selected_mode"] = logic.mode
+                report["pending_mode"] = logic.pending_mode
                 cleanup(
                     "motor snapshot",
                     lambda: report.update(

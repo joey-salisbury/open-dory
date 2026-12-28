@@ -1,7 +1,7 @@
 # Pilot profiles and pitch adjustment
 
-**Acceptance remains the default. Normal and High await supervised physical
-acceptance.** Profiles are application settings, not vehicle modes, calibrated
+**Fine Control is the proposed ordinary startup default. Fine Control and Cruise
+await supervised physical acceptance.** Profiles are application settings, not vehicle modes, calibrated
 speeds, or safe envelopes. Public SDK defaults, bounds and encoding are unchanged.
 
 ## Movement profiles
@@ -10,7 +10,9 @@ Bounds are symmetric RC offsets about 1500 in **surge/heave/yaw** order.
 
 | `--profile` | Bounds | Purpose / qualification |
 |---|---|---|
-| `acceptance` | 60/60/40 | Default; historically exercised in qualified continuous piloting |
+| `fine` | 120/120/60 | Proposed ordinary startup default; not hardware-validated |
+| `cruise` | 400/400/200 | Captured OEM spans; not hardware-validated as an OpenDory envelope |
+| `acceptance` | 60/60/40 | Commissioning; historically exercised in qualified continuous piloting |
 | `precision` | 30/30/20 | Existing smaller-command option; no separate physical acceptance claim |
 | `normal` | 200/200/100 | Proposed ordinary manual profile; not hardware-validated |
 | `high` | 400/400/200 | Captured OEM movement spans; not independent-client physical acceptance at these bounds |
@@ -20,8 +22,23 @@ Selection changes movement bounds only: not pitch, deadzones, gains, permissions
 or freshness. Default gains remain 1/1/1, rescaled deadzones 0.15/0.15/0.15, and
 exponent 1 (linear). Exponent 2 softens intermediate commands without reducing
 endpoints. Keyboard movement keys request full normalized input, so wider profiles
-also increase keyboard commands. Selection is launch-time only, with no runtime
-gain jumps or silent pitch rescaling.
+also increase keyboard commands. **Xbox Y / keyboard M** switches Fine Control and
+Cruise in the existing session. Increases requested with deflected movement sticks
+remain pending until a fresh movement-neutral sample; the active mode continues
+using fresh input meanwhile. Decreases apply to newly sampled input immediately.
+Pitch triggers need not be centered to select movement sensitivity. Pitch, lighting,
+authority, sequences and original command timestamps/expiry remain intact.
+
+Fine/Cruise declare one fixed 400/400/200 runtime ceiling and scale movement only
+in Pilot. No runtime replacement, rearm, reconnect, dead-man, pulse/rest restriction,
+cached-input renewal or silent pitch rescaling is introduced. Existing CLI profiles
+and custom bounds remain session ceilings: Y/M cannot silently expand commissioning
+bounds; the display explains an unavailable selection. Normal/high retain their
+existing names and launch settings. SDK defaults and bounds are unchanged.
+
+Acceptance heave 60 is 15% of observed OEM maximum RC deflection 400, plausibly
+explaining weak descent. That is not 15% calibrated thrust or speed. No new
+propulsion protocol operation or SDK-bound expansion is justified by this report.
 
 The traced Android Low/High setting changes surge gain by 0.3/1.0, not every axis.
 Neither Normal nor Precision is an OEM Low replica. Normal's half-High bounds are
@@ -84,10 +101,11 @@ and calibration history (unknown where unknown), and circulation conditions.
    center sticks and release triggers, explicitly arm, and wait for ARMED. Pilot
    naturally with graded inputs, combinations, release and corrections appropriate
    to the space. No rigid direction order or artificial pulse/rest cycle is required.
-2. Explicitly disarm and observe cessation before ending the run. When approved,
-   relaunch with `--profile normal`, otherwise unchanged, to compare practical
-   correction authority and intermediate control. High is a separate explicit
-   option, not automatic escalation or a prerequisite for Normal acceptance.
+2. In a separately approved ordinary Fine Control session, compare Cruise with Y/M
+   without reconnecting or disarm/rearm. Exercise neutral and pending selection
+   during practical graded movement where space permits. Confirm mode feedback
+   and retained pitch/light state. Acceptance remains an explicit commissioning
+   launch, not a hidden Cruise limiter.
 3. Compare pitch sensitivity separately with `--pitch-rate 0.8 --pitch-delta 100`.
    Label trigger actions and release alongside DEBUG logs and independent physical
    observations/video. Record actual nose direction rather than assuming RT/LT
@@ -113,3 +131,18 @@ Physical criteria remain outstanding. Level calibration stays a separate
 [#20 investigation](https://github.com/joey-salisbury/open-dory/issues/20), not a
 startup operation or established cause of asymmetry. No calibration, mode change
 or autonomous propulsion is introduced.
+
+## Pitch evidence and release qualifications
+
+Existing iPhone capture extrema were ch2 1270–1779 (offsets -230/+279), with
+positive-slope ch8 pairing. These are not calibrated angles or proven asymmetric
+physical limits. The symmetric ±100 application clamp is conservative; ±200 is a
+separately configurable assessment, not a new physically validated default. Keep
+the SDK maximum 230 and physical polarity/calibration causality qualified.
+Rate 0.8/delta 100 and rate 0.4/delta 200 both command nominal 80 RC/s with different
+endpoints. No calibration or new pitch/OEM protocol operation is introduced.
+
+Connection/recovery remains release-blocking under
+[#54](https://github.com/joey-salisbury/open-dory/issues/54); profile convenience
+does not resolve it. Do not induce armed communications loss or an armed recovery
+handoff during routine hardware acceptance.
