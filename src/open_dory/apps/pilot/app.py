@@ -172,7 +172,19 @@ def status_lines(
         f"{'MEMORY / SYNTHETIC' if state.simulated else 'UDP'}  {vehicle.state}  "
         f"{state.transition.phase}  observed armed={state.observed_armed} age={state.observed_age:.2f}s",
         "CONNECTION: "
-        + ("Armed" if state.observed_armed is True else "Ready/disarmed"),
+        + (
+            "Connection lost; vehicle state unknown"
+            if not state.fresh or state.revoked
+            else (
+                "Armed"
+                if state.observed_armed is True
+                else (
+                    "Ready/disarmed"
+                    if state.observed_armed is False
+                    else "Vehicle state unknown"
+                )
+            )
+        ),
         f"NEXT: {logic.reason}",
         f"RETAINED COMMANDED PITCH {state.commanded_pitch:+.3f} "
         f"ch2/ch8={state.pitch_channels} (not measured angle)",
