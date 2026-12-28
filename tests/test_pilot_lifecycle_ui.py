@@ -26,7 +26,7 @@ def test_real_window_buttons_keyboard_and_stale_overlay(monkeypatch):
             pg.event.post(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=(x, 20)))
             assert getattr(window.poll(), field)
         keys = {pg.K_ESCAPE: False, pg.K_F5: True, pg.K_F6: False, pg.K_F7: False}
-        for name in ("w", "s", "r", "f", "d", "a", "RETURN", "e", "q", "c", "l"):
+        for name in ("w", "s", "r", "f", "d", "a", "RETURN", "e", "q", "c", "l", "m"):
             keys[getattr(pg, "K_" + name)] = False
         monkeypatch.setattr(pg.key, "get_pressed", lambda: keys)
         assert window.poll().retry_connection

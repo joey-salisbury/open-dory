@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — combined acceptance candidate (offline only)
+
+- Integrate connection lifecycle and in-session profiles with the fixed declared
+  runtime ceiling, fresh-session regression coverage and retained mode reporting.
+- Preserve both input mappings and status sets; fit the combined status text in
+  the existing window. Document exact-candidate launch and ordinary hardware
+  acceptance without induced armed loss or recovery handoff. No hardware approval.
+
 ## Unreleased — connection reliability (release-blocking qualification)
 
 - Keep Pilot open on unavailable Dory, initial connection/initialization failure
@@ -12,7 +20,25 @@
   motor runtime, RC stream or normal-control permissions. Physical interoperability
   remains unvalidated; recurrent failure initiating cause remains unresolved (#54).
 
+## Unreleased — in-session Pilot sensitivity
+
+- Propose Fine Control 120/120/60 as ordinary Pilot startup; Cruise 400/400/200
+  uses existing SDK bounds. Y/M toggles without replacing session or authority;
+  increases wait for fresh movement-stick neutral and preserve pitch/lighting.
+- Retain Acceptance, Precision, Normal, High and custom commissioning ceilings;
+  no silent expansion. Expose active/pending mode and actual scaling in reports.
+- Keep pitch sensitivity/range independent, configurable and physically qualified:
+  delta 100/rate 0.8 and subsequent delta 200/rate 0.4 both command nominal 80 RC/s.
+- Connection/recovery remains a separate Critical release blocker (#54).
+
 ## Unreleased
+
+- Pilot: add opt-in Normal (200/200/100) and High (400/400/200) movement profiles,
+  awaiting physical acceptance; Acceptance remains the default and Precision is retained.
+- Explain independent pitch sensitivity/range in CLI help, status and operator
+  guidance; preserve SDK defaults, bounds, encoding and retained-control safeguards.
+- Add offline profile propagation, shaping, pitch rate/saturation/release/reset
+  and wider-profile safeguard regressions. No hardware execution or calibration changes.
 
 - Reference pilot: consistent bounded healthy-session disarm on exit and
   recoverable exceptions, independent cleanup and distinct failure reporting.

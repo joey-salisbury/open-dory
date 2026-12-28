@@ -2,12 +2,29 @@
 
 from __future__ import annotations
 
+import logging
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Optional
 
 from open_dory.exceptions import AuthorizationRequiredError
-from open_dory.motors import ControlConfig, ControlToken, MovementIntent, PitchUpdate
+from open_dory.motors import (
+    AxisConfig,
+    ControlConfig,
+    ControlToken,
+    MovementIntent,
+    PitchUpdate,
+)
+
+# Application choices in surge/heave/yaw order, not SDK defaults or safe envelopes.
+PROFILE_BOUNDS = {
+    "fine": (120, 120, 60),
+    "cruise": (400, 400, 200),
+    "acceptance": (60, 60, 40),
+    "precision": (30, 30, 20),
+    "normal": (200, 200, 100),
+    "high": (400, 400, 200),
+}
 
 
 @dataclass(frozen=True)
@@ -21,6 +38,18 @@ class Profile:
     trigger_deadzone: float = 0.05
     pitch_rate: float = 0.4
     name: str = "acceptance"
+
+    @property
+    def runtime_control(self) -> ControlConfig:
+        """Fixed declared session ceiling; ordinary modes scale only in Pilot."""
+        if self.name not in ("fine", "cruise"):
+            return self.control
+        return replace(
+            self.control,
+            surge=AxisConfig(400, 400),
+            heave=AxisConfig(400, 400),
+            yaw=AxisConfig(200, 200),
+        )
 
     def __post_init__(self) -> None:
         for values, maximum in ((self.deadzones, 0.999999), (self.gains, 1.0)):
@@ -58,6 +87,8 @@ class InputSample:
     cancel_connection: bool = False
     recover_disarm: bool = False
 
+    profile_toggle: bool = False
+
 
 def condition(value: float, deadzone: float, exponent: float = 1.0) -> float:
     """Apply a continuous deadzone and optional signed-power input response."""
@@ -82,6 +113,43 @@ class PilotLogic:
         self.reset_held = False
         self.intent = (0.0, 0.0, 0.0)
         self.reason = "Center controls before arming"
+        self.mode = profile.name
+        self.bounds = tuple(
+            (axis.negative, axis.positive)
+            for axis in (
+                profile.control.surge,
+                profile.control.heave,
+                profile.control.yaw,
+            )
+        )
+        self.pending_mode: Optional[str] = None
+        self.profile_feedback = ""
+
+    def _select_mode(self, name: str, *, neutral: bool) -> None:
+        limits = PROFILE_BOUNDS[name]
+        ceiling = self.profile.runtime_control
+        axes = (ceiling.surge, ceiling.heave, ceiling.yaw)
+        if any(
+            limit > min(axis.negative, axis.positive)
+            for limit, axis in zip(limits, axes, strict=True)
+        ):
+            self.profile_feedback = (
+                "Cruise/Fine exceeds commissioning ceiling; unchanged"
+            )
+            self.pending_mode = None
+            return
+        increase = any(
+            limit > min(old) for limit, old in zip(limits, self.bounds, strict=True)
+        )
+        if increase and not neutral:
+            self.pending_mode = name
+            self.profile_feedback = f"{name.title()} pending: center movement sticks"
+            return
+        self.mode = name
+        self.bounds = tuple((limit, limit) for limit in limits)
+        self.pending_mode = None
+        self.profile_feedback = ""
+        logging.info("pilot movement mode=%s bounds=%s", name, limits)
 
     def cancel(self, reason: str) -> None:
         """Cancel movement after actual input/focus loss, preserving pitch/light."""
@@ -159,6 +227,28 @@ class PilotLogic:
                 # Authorization is always visible in the status display.
                 pass
         neutral = not any(axes) and up == down == 0
+        movement_neutral = not any(
+            condition(value, deadzone, self.profile.exponent)
+            for value, deadzone in zip(sample.axes, self.profile.deadzones, strict=True)
+        )
+        if sample.profile_toggle and not old.profile_toggle:
+            selected = self.pending_mode or self.mode
+            target = "fine" if selected in ("cruise", "high") else "cruise"
+            self._select_mode(target, neutral=movement_neutral)
+        elif self.pending_mode and movement_neutral:
+            self._select_mode(self.pending_mode, neutral=True)
+        ceiling = self.profile.runtime_control
+        axes = tuple(
+            value
+            * (bounds[1] if value >= 0 else bounds[0])
+            / (axis.positive if value >= 0 else axis.negative)
+            for value, bounds, axis in zip(
+                axes,
+                self.bounds,
+                (ceiling.surge, ceiling.heave, ceiling.yaw),
+                strict=True,
+            )
+        )
         if phase not in ("ARMED", "DISARMED"):
             self.reason = "Transition pending; B/Escape disarms"
             return
