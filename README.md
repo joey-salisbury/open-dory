@@ -54,8 +54,8 @@ Run only when you intend to authorize connection, control initialization and pro
 opendory-pilot --transport udp --input gamepad --authorize-connect --authorize-control --authorize-propulsion --authorize-led
 ```
 
-Permissions express operator intent,
-not authentication. Launch initializes control but does not itself arm the motors.
+Permissions express operator intent, not authentication.
+Launch initializes control but does not itself arm the motors.
 UDP failure never falls back to simulation; there is no automatic reconnect.
 
 Keep the window focused. Wait for live video, a connected session and confirmed
