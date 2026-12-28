@@ -1,5 +1,23 @@
 # Compatibility, validation and limitations
 
+## December 28 connection lifecycle implementation (offline only)
+
+- Windows CPython 3.14.11: **482 passed**, 8 existing PyAV deprecation warnings,
+  using the pre-collection socket-blocked offline runner.
+- Black, Ruff and configured MyPy pass (50 source files).
+- Wheel/sdist build, exact SDK archive payload and local documentation targets
+  verified. Both installed console/source launchers pass outside the checkout with
+  sockets blocked and SDL dummy video; source/wheel/installed SDK bytes match.
+- Installed checks reused existing dependencies through a validation-only site
+  path; this is not clean dependency-resolution or cross-platform validation.
+- Coverage includes persistent offline/failed startup, retry, cancellation,
+  responsive initialization, teardown exclusion, connection loss, route changes,
+  real SDL button mapping, recovery grant denial and one bounded disarm, excluded
+  normal operations, wrong identity/state, missing heartbeat and cancellation.
+- **No physical validation or release approval.** Recovery interoperability,
+  ownership semantics, physical stopping and initiating incident cause remain
+  qualified. See [lifecycle/revalidation guidance](PILOT_CONNECTION.md) and #54.
+
 ## Compatibility
 
 | Area | Evidence |

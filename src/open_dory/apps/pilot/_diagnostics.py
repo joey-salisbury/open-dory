@@ -7,7 +7,9 @@ import logging
 import logging.handlers
 import os
 import sys
+import uuid
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +59,12 @@ def log_sinks(path: Path | None) -> tuple[list[logging.Handler], Path | None]:
 def log_environment(transport: str) -> None:
     """Record version provenance, not host/user identifiers or environment dumps."""
     versions = {}
+    logging.info("pilot source=%s", Path(__file__).resolve())
+    logging.info(
+        "pilot run_id=%s utc_offset=%s",
+        uuid.uuid4().hex,
+        datetime.now().astimezone().strftime("%z"),
+    )
     for name in ("open-dory", "pygame-ce", "av", "numpy", "pymavlink"):
         try:
             versions[name] = importlib.metadata.version(name)
@@ -82,6 +90,7 @@ def log_health(client: Any, video: Any) -> None:
             "last_prepared_frame_at": None if video is None else video.last_frame_at,
         }
         video_health = client.video.health
+        health["binding"] = dict(getattr(client, "connection_details", {}))
         health["video"] = None if video_health is None else asdict(video_health)
         if vehicle.initialization == "READY":
             try:

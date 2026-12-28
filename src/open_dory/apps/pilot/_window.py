@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import textwrap
 import time
 from typing import Any
 
@@ -26,7 +27,7 @@ class PilotWindow:
         pygame.font.init()
         pygame.joystick.init()
         controller.init()
-        self.screen = pygame.display.set_mode((960, 760))
+        self.screen = pygame.display.set_mode((1100, 860))
         pygame.display.set_caption("OpenDory — MEMORY unless explicitly authorized UDP")
         self.font = pygame.font.Font(None, 24)
         self.heading = pygame.font.Font(None, 30)
@@ -75,6 +76,18 @@ class PilotWindow:
         start = reset = led = False
         pitch_up = pitch_down = 0.0
         disarm = bool(keys[pg.K_ESCAPE])
+        clicks = [
+            e.pos for e in events if e.type == pg.MOUSEBUTTONDOWN and e.button == 1
+        ]
+        retry = bool(keys[pg.K_F5]) or any(
+            pg.Rect(8, 8, 205, 36).collidepoint(pos) for pos in clicks
+        )
+        cancel = bool(keys[pg.K_F6]) or any(
+            pg.Rect(223, 8, 205, 36).collidepoint(pos) for pos in clicks
+        )
+        recover = bool(keys[pg.K_F7]) or any(
+            pg.Rect(438, 8, 310, 36).collidepoint(pos) for pos in clicks
+        )
         try:
             if self.source == "gamepad":
                 attached = bool(self.device.attached())
@@ -130,31 +143,52 @@ class PilotWindow:
             connected=attached,
             interrupted=interrupted,
             quit=quit_requested,
+            retry_connection=retry,
+            cancel_connection=cancel,
+            recover_disarm=recover,
         )
 
     def draw(self, frame: Any, lines: list[str]) -> None:
         """Display preconverted RGB bytes and cached status surfaces on SDL thread."""
         pg = self.pg
+        lines = [part for line in lines for part in textwrap.wrap(line, width=105)]
         self.screen.fill((15, 18, 22))
+        for rect, label in (
+            ((8, 8, 205, 36), "Retry Connection (F5)"),
+            ((223, 8, 205, 36), "Cancel / Disconnect (F6)"),
+            ((438, 8, 310, 36), "Recovery: connect + disarm (F7)"),
+        ):
+            pg.draw.rect(self.screen, (45, 60, 75), rect)
+            self.screen.blit(
+                self.font.render(label, True, (255, 255, 255)), (rect[0] + 5, 16)
+            )
         if frame is not None:
             self.image = pg.image.frombuffer(frame[0], frame[1], "RGB").copy()
             self.scaled_image = pg.transform.scale(self.image, (864, 480))
         if self.scaled_image is not None:
-            self.screen.blit(self.scaled_image, (0, 0))
+            self.screen.blit(self.scaled_image, (0, 50))
+            if any("VIDEO STALE" in text for text in lines):
+                pg.draw.rect(self.screen, (100, 25, 25), (0, 50, 864, 35))
+                self.screen.blit(
+                    self.heading.render(
+                        "STALE VIDEO — NOT LIVE", True, (255, 255, 255)
+                    ),
+                    (12, 55),
+                )
         # Font rasterization is cached, and old telemetry strings are evicted.
         # SDL drawing still belongs on the main thread; no thread pumps stale input.
         self.text_cache = {
             text: self.text_cache[text] for text in lines if text in self.text_cache
         }
         for i, text in enumerate(lines):
-            prominent = text.startswith("NEXT:")
+            prominent = text.startswith(("NEXT:", "CONNECTION:", "MODE:"))
             if text not in self.text_cache:
                 self.text_cache[text] = (
                     self.heading if prominent else self.font
                 ).render(text, True, (255, 220, 90) if prominent else (235, 235, 235))
             self.screen.blit(
                 self.text_cache[text],
-                (8, 485 + i * 28),
+                (8, 535 + i * 28),
             )
         pg.display.flip()
 

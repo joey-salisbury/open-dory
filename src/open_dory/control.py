@@ -2,6 +2,7 @@
 
 import errno
 import json
+import logging
 import select
 import socket
 import threading
@@ -108,6 +109,11 @@ def obtain_control(stop: threading.Event, bind_address: str) -> None:
                     raise OSError("unexpected HTTP endpoint")
                 if not connected:
                     connected = True
+                    logging.getLogger(__name__).info(
+                        "HTTP acquisition local_actual=%s peer=%s",
+                        sock.getsockname(),
+                        sock.getpeername(),
+                    )
                     deadline = time.monotonic() + 2.0
                 try:
                     count = sock.send(_REQUEST[sent:])

@@ -57,6 +57,10 @@ opendory-pilot --transport udp --input gamepad --authorize-connect --authorize-c
 Permissions express operator intent,
 not authentication. Launch initializes control but does not itself arm the motors.
 UDP failure never falls back to simulation; there is no automatic reconnect.
+Connection failures remain visible in the open window. Use **Retry Connection
+(F5)** after checking power/Wi-Fi, **Cancel (F6)**, or the restricted
+**Recovery: connect + disarm (F7)** action. Recovery cannot arm or restore movement.
+See [connection lifecycle and qualifications](docs/PILOT_CONNECTION.md).
 
 Keep the window focused. Wait for live video, a connected session and confirmed
 disarmed status. Center sticks and release pitch triggers/movement keys, then

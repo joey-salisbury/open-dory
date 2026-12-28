@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — connection reliability (release-blocking qualification)
+
+- Keep Pilot open on unavailable Dory, initial connection/initialization failure
+  and established-session loss; explicit retry/cancel/disarm-only recovery actions.
+- Serialize background attempts/cleanup, revoke failed-session movement, and mark
+  retained imagery stale. Preserve normal readiness, freshness and authority guards.
+- Reevaluate route-derived local IPv4 each attempt with explicit override; report
+  actual native/MAVLink bindings and video wildcard limitation. No OS network changes.
+- Add restricted recovery initialization and one bounded explicit disarm, without
+  motor runtime, RC stream or normal-control permissions. Physical interoperability
+  remains unvalidated; recurrent failure initiating cause remains unresolved (#54).
+
 ## Unreleased
 
 - Reference pilot: consistent bounded healthy-session disarm on exit and

@@ -55,11 +55,20 @@ def main() -> int:
         help_result = run(["--help"])
         assert help_result.returncode == 0, help_result.stderr
         assert "--authorize-led" in help_result.stdout
-        denied = run(["--transport", "udp"])
-        assert (
-            denied.returncode == 2
-            and "explicit connect/control/propulsion" in denied.stderr
-        )
+        if not args.core_only:
+            denied = run(
+                [
+                    "--transport",
+                    "udp",
+                    "--input",
+                    "keyboard",
+                    "--duration",
+                    "0.2",
+                    "--no-log-file",
+                ]
+            )
+            assert denied.returncode == 0, denied.stderr
+            assert '"connection_state": "Not connected"' in denied.stdout
         if args.core_only:
             result = run(["--transport", "memory", "--input", "keyboard"])
             assert result.returncode == 2, result.stderr

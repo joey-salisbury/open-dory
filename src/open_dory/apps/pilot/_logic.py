@@ -54,6 +54,9 @@ class InputSample:
     connected: bool = True
     interrupted: bool = False
     quit: bool = False
+    retry_connection: bool = False
+    cancel_connection: bool = False
+    recover_disarm: bool = False
 
 
 def condition(value: float, deadzone: float, exponent: float = 1.0) -> float:

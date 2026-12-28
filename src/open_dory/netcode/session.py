@@ -88,6 +88,11 @@ class NetcodeSession:
     # --- introspection ----------------------------------------------------
 
     @property
+    def local_address(self) -> Optional[Address]:
+        """Actual transport binding where the transport exposes it."""
+        return getattr(self._transport, "address", None)
+
+    @property
     def state(self) -> ClientState:
         """Current state (``GetState``; Java polls for ``CONNECTED``)."""
         return self._state

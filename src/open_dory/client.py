@@ -233,6 +233,16 @@ class DoryClient:
         self.motors = MotorControl(self)
         self.mavlink = _Messages(self)
         self.video = _Video(self)
+        from open_dory.recovery import RecoveryControl
+
+        self.recovery = RecoveryControl(self)
+        self._binding: dict[str, Any] = {"requested": bind_address}
+
+    @property
+    def connection_details(self) -> Mapping[str, Any]:
+        """Requested/actual local bindings; video is not interface-restricted."""
+        with self._condition:
+            return MappingProxyType(dict(self._binding))
 
     @property
     def status(self) -> ClientStatus:
@@ -400,7 +410,8 @@ class DoryClient:
                 message.source_endpoint == _PEER
                 and (message.system_id, message.component_id) != (1, 1)
                 and message.msg_name == "HEARTBEAT"
-                and self._initialization in ("INITIALIZING", "READY")
+                and self._initialization
+                in ("INITIALIZING", "READY", "RECOVERY_INITIALIZING", "RECOVERY_READY")
             ):
                 self._fail("vehicle identity changed on active endpoint")
                 return
@@ -432,9 +443,19 @@ class DoryClient:
                 if f.get("type") != 12 or f.get("autopilot") not in (1, 3):
                     self._fail("expected vehicle identity changed")
                     return
-                if self._initialization in ("INITIALIZING", "READY") and (
+                if self._initialization in (
+                    "INITIALIZING",
+                    "READY",
+                    "RECOVERY_INITIALIZING",
+                    "RECOVERY_READY",
+                ) and (
                     f.get("base_mode")
-                    not in ((0, 128) if self._motor is not None else (0,))
+                    not in (
+                        (0, 128)
+                        if self._motor is not None
+                        or self._initialization.startswith("RECOVERY_")
+                        else (0,)
+                    )
                     or f.get("custom_mode") != 2
                     or f.get("system_status") != 4
                 ):
@@ -479,6 +500,7 @@ class DoryClient:
                     )
             if self._motor is not None:
                 self._motor.observe(message.msg_name, dict(f), message.received_at)
+            self.recovery._observe(message.msg_name, dict(f), message.received_at)
             if (
                 self._request_started is not None
                 and message.received_at >= self._request_started
@@ -519,15 +541,38 @@ class DoryClient:
                     lambda: UdpTransport(self._bind),
                     max_attempts=1,
                 )
+                with self._condition:
+                    self._binding["mavlink_actual"] = getattr(
+                        self._transport, "address", None
+                    )
+                    self._binding["video_binding"] = (
+                        "SDP wildcard; not interface-restricted"
+                    )
+                self._log.info("connection binding %s", dict(self._binding))
             next_tick = time.monotonic()
             started = next_tick
+            previous_tick = next_tick
             while not self._stop.is_set():
                 now = time.monotonic()
+                if now - previous_tick >= 0.25:
+                    self._log.warning(
+                        "session worker local scheduling gap=%.3fs", now - previous_tick
+                    )
+                previous_tick = now
                 if self._manager is not None and now >= next_tick:
                     self._manager.tick()
                     next_tick = now + 0.5
                     if self._manager.last_terminal_state is not None:
-                        raise ConnectionLostError("native session terminated")
+                        raise ConnectionLostError(
+                            f"native session terminated: {self._manager.last_terminal_state}"
+                        )
+                    session = getattr(self._manager, "session", None)
+                    if session is not None:
+                        address = getattr(session, "local_address", None)
+                        if address and self._binding.get("native_actual") != address:
+                            with self._condition:
+                                self._binding["native_actual"] = address
+                            self._log.info("native actual binding=%s", address)
                 with self._condition:
                     accepted = self._simulated and now - started >= 0.05
                     if self._manager is not None:
@@ -535,8 +580,9 @@ class DoryClient:
                     if accepted and self._state == "CONNECTING":
                         self._native = True
                         self._state = "CONNECTED"
+                        self._log.info("native session accepted")
                         self._condition.notify_all()
-                    if self._initialization == "READY":
+                    if self._initialization in ("READY", "RECOVERY_READY"):
                         self._ready()
                 if self._peer is not None:
                     datagrams = [(frame, _PEER) for frame in self._peer.poll(now)]
@@ -609,11 +655,31 @@ class DoryClient:
         if sequence is None:
             sequence = self._sequences.get(kind, 0)
             self._sequences[kind] = (sequence + 1) % 256
-        if kind.startswith("stream:"):
+        if self._initialization.startswith("RECOVERY_") and kind not in (
+            "heartbeat",
+            "recovery_disarm",
+        ):
+            raise SessionStateError("operation excluded in recovery-only session")
+        if kind == "recovery_disarm":
+            from open_dory._motor import motor_frame
+
+            if self._initialization != "RECOVERY_READY":
+                raise SessionStateError("recovery not ready")
+            if (
+                self.recovery._phase != "DISARMING"
+                or self.recovery._sent_at is not None
+                or time.monotonic() >= self.recovery._deadline
+            ):
+                raise SessionStateError("recovery disarm expired or already sent")
+            frame = motor_frame("disarm", sequence, (0, 0, 0))
+            self.recovery._sent_at = time.monotonic()
+        elif kind.startswith("stream:"):
             frame = build_stream_request(int(kind.split(":")[1]), sequence)
         else:
             frame = build_request(kind, sequence)
-        if self._simulated:
+        if self._simulated and kind == "recovery_disarm":
+            self._peer.consume_motor(frame, time.monotonic())
+        elif self._simulated:
             parser = MavlinkParser(allow_v2=True)
             for response in self._peer.respond(
                 "streams" if kind.startswith("stream:") else kind
@@ -622,7 +688,10 @@ class DoryClient:
                 for message in messages:
                     self._record(message)
         else:
-            self._transport.send(frame, _PEER)
+            if kind == "recovery_disarm":
+                self._transport.send_bounded(frame, _PEER)
+            else:
+                self._transport.send(frame, _PEER)
         self._log.debug(
             "MAVLink send kind=%s simulated=%s frame=%s",
             kind,
@@ -635,10 +704,20 @@ class DoryClient:
         result: list[Exception] = []
         with self._condition:
             self._ready(led=kind.startswith("led_"))
+            if (
+                self._initialization.startswith("RECOVERY_")
+                and kind != "recovery_disarm"
+            ):
+                raise SessionStateError("operation excluded in recovery-only session")
             self._outbound.put_nowait((kind, sequence, event, result))
         while not event.wait(0.05):
             with self._condition:
                 self._require_connected()
+                if (
+                    kind == "recovery_disarm"
+                    and time.monotonic() >= self.recovery._deadline
+                ):
+                    raise TimeoutError("recovery disarm send deadline exhausted")
         if result:
             raise result[0]
 
@@ -734,6 +813,77 @@ class DoryClient:
                 with self._condition:
                     if self._state not in ("CLOSING", "CLOSED"):
                         self._fail(f"initialization failed: {exc}")
+                raise
+
+    def initialize_recovery(
+        self, *, authorize_disarm: bool = False, readiness_timeout: float = 5.0
+    ) -> None:
+        """Acquire a restricted session allowing only an explicit disarm request.
+
+        Accepts supported armed OR disarmed heartbeat state, preserving normal
+        initialization guards. Uses the existing bounded HTTP grant, not a force
+        takeover. No motor runtime, RC stream, version wait or normal authority.
+        A new client/normal initialization is required after recovery. Physical
+        interoperability and remote ownership exclusivity remain unvalidated.
+        """
+        _seconds(readiness_timeout, "readiness_timeout")
+        with self._operation:
+            if not authorize_disarm:
+                raise AuthorizationRequiredError("authorize_disarm=True required")
+            with self._condition:
+                self._require_connected()
+                if self._initialization != "NOT_STARTED":
+                    raise SessionStateError("initialization already attempted")
+                self._initialization = "RECOVERY_INITIALIZING"
+            try:
+                deadline = time.monotonic() + readiness_timeout
+                with self._condition:
+                    while True:
+                        self._require_connected()
+                        heartbeat = self._heartbeat
+                        if heartbeat is not None:
+                            f = heartbeat.fields
+                            if (
+                                f.get("base_mode") not in (0, 128)
+                                or f.get("custom_mode") != 2
+                                or f.get("system_status") != 4
+                            ):
+                                raise SessionStateError(
+                                    "unsupported recovery vehicle state"
+                                )
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "fresh expected recovery heartbeat unavailable"
+                            )
+                        if (
+                            heartbeat is not None
+                            and time.monotonic() - heartbeat.received_at
+                            <= self._freshness
+                        ):
+                            break
+                        self._condition.wait(remaining)
+                    self._ready()
+                    self._acquisition = "ambiguous"
+                    self._http_done.clear()
+                try:
+                    if not self._simulated:
+                        from open_dory.control import obtain_control
+
+                        obtain_control(self._stop, self._bind)
+                finally:
+                    self._http_done.set()
+                with self._condition:
+                    self._ready()
+                    self._acquisition = "granted"
+                    self._initialization = "RECOVERY_READY"
+                    self.recovery._phase = "READY"
+                self._log.info(
+                    "recovery ready; disarm-only, physical interoperability unvalidated"
+                )
+            except Exception as exc:
+                with self._condition:
+                    self._fail(f"recovery initialization failed: {exc}")
                 raise
 
     def _begin_request(self, kind: str) -> None:

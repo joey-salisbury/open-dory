@@ -6,6 +6,13 @@ Applications should use public APIs and must not add competing transport writers
 
 ## Lifecycle and initialization
 
+For an explicit disarm-only session, see [restricted recovery](PILOT_CONNECTION.md).
+`initialize_recovery(authorize_disarm=True)` is separate from normal readiness;
+`client.recovery.disarm()` requests once with bounded protocol confirmation.
+It never grants motor authority or enables arm, movement, pitch or lighting.
+`connection_details` distinguishes requested/native/MAVLink bindings; video remains
+SDP-wildcard rather than interface-restricted.
+
 ```python
 from open_dory import DoryClient
 
