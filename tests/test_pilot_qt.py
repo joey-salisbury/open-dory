@@ -232,6 +232,7 @@ def test_simulation_lifecycle_controls_stall_safety_and_fullscreen(tmp_path):
         _wait_until(
             app,
             lambda: coordinator.current_view.connection_state == "Ready/disarmed"
+            and coordinator.current_view.controls_enabled
             and len(frames) >= 1,
         )
         view = coordinator.current_view
