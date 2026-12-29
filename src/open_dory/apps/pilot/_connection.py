@@ -33,6 +33,7 @@ class PilotConnection:
         self.session_ready = False
         self.recovery = False
         self.observation_only = False
+        self.control_inhibited_reason = ""
         self.history: list[dict[str, Any]] = []
         self.result: dict[str, Any] = {}
         self.cleanup_errors: list[str] = []
@@ -87,6 +88,7 @@ class PilotConnection:
             self.session_ready = False
             self.recovery = False
             self.observation_only = observation_only
+            self.control_inhibited_reason = ""
             self.result = {}
             self.binding = {}
             self.fault.clear()
@@ -197,6 +199,26 @@ class PilotConnection:
                 authorize_led=self.args.authorize_led
                 or self.args.transport == "memory",
             )
+            if self.observation_only:
+                # Progressive init preserved read-only observation when control
+                # acquisition was denied/ambiguous or armed UDP state was seen.
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    established = self.session_ready = True
+                    self.state = "Observing"
+                while not self.stop.wait(0.05):
+                    if self.fault.is_set():
+                        raise RuntimeError(self.fault_reason)
+                    if client.status.state == "FAILED":
+                        raise RuntimeError(client.status.last_error)
+                    age = client.status.heartbeat_age
+                    self.state = (
+                        "Observing"
+                        if age is not None and age <= 3.0
+                        else "Connection lost"
+                    )
+                return
             with self.lock:
                 if self.stop.is_set():
                     return
@@ -208,15 +230,20 @@ class PilotConnection:
                 if client.status.state == "FAILED":
                     raise RuntimeError(client.status.last_error)
                 state = client.motors.status
-                self.state = (
-                    "Armed"
-                    if state.observed_armed is True
-                    else (
-                        "Ready/disarmed"
-                        if state.fresh and state.observed_armed is False
-                        else "Connection lost"
-                    )
-                )
+                if state.transition.phase == "DISARMING":
+                    self.state = "Disarming"
+                elif state.observed_armed is True:
+                    self.state = "Armed"
+                elif (
+                    state.fresh
+                    and state.observed_armed is False
+                    and state.transition.phase == "DISARMED"
+                ):
+                    self.state = "Ready/disarmed"
+                elif state.fresh and state.observed_armed is False:
+                    self.state = "Disarming"
+                else:
+                    self.state = "Connection lost"
         except Exception as exc:
             if not self.stop.is_set():
                 self.state = "Connection lost" if established else "Connection failed"

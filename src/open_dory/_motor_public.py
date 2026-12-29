@@ -28,14 +28,23 @@ class ContinuousRuntime(MotorRuntime):
     required after expiration/loss/handoff, but not after ordinary stick release.
     """
 
-    def __init__(self, config: ControlConfig, *, authorize: bool) -> None:
+    def __init__(
+        self,
+        config: ControlConfig,
+        *,
+        authorize: bool,
+        armed_inhibited: bool = False,
+    ) -> None:
         super().__init__(
             MotorPolicy(
                 interval=config.interval,
                 lifetime=config.lifetime,
                 transition_timeout=config.transition_timeout,
+                disarm_confirm_heartbeats=config.disarm_confirm_heartbeats,
+                disarm_confirm_seconds=config.disarm_confirm_seconds,
             ),
             authorize=authorize,
+            armed_inhibited=armed_inhibited,
         )
         self.config = config
         self.deadline = math.inf
@@ -85,6 +94,10 @@ class ContinuousRuntime(MotorRuntime):
         if not isinstance(producer, str) or not producer.strip():
             raise ValueError("producer must be a nonempty string")
         with self.lock:
+            if self.armed_inhibited:
+                raise SessionStateError(
+                    "armed-inhibited attachment permits explicit disarm only"
+                )
             if self.revoked or (self.token is not None and not preempt):
                 raise SessionStateError("authority unavailable")
             self.cancel()
@@ -137,6 +150,10 @@ class ContinuousRuntime(MotorRuntime):
                         self.transition_id += 1
                         return self.transition_id
             if armed:
+                if self.armed_inhibited:
+                    raise SessionStateError(
+                        "arm disabled on armed-inhibited attachment; explicit disarm only"
+                    )
                 if (
                     self.token is None
                     or self.neutral_at is None
@@ -162,6 +179,10 @@ class ContinuousRuntime(MotorRuntime):
         )
         neutral = not any((intent.surge, intent.yaw, intent.heave))
         with self.lock:
+            if self.armed_inhibited:
+                raise SessionStateError(
+                    "armed-inhibited attachment permits explicit disarm only"
+                )
             self._check_token(token)
             self._fresh_update(intent.sequence, intent.created_at, intent.expires_at)
             # A producer can race the scheduler's expiry tick. A fresh nonneutral
@@ -207,6 +228,10 @@ class ContinuousRuntime(MotorRuntime):
         if abs(update.value) > 1:
             raise ValueError("pitch must be normalized")
         with self.lock:
+            if self.armed_inhibited:
+                raise SessionStateError(
+                    "armed-inhibited attachment permits explicit disarm only"
+                )
             self._check_token(token)
             self._fresh_update(update.sequence, update.created_at, update.expires_at)
             if self.intent is not None and self.intent[2] <= self.clock():
@@ -232,6 +257,10 @@ class ContinuousRuntime(MotorRuntime):
         if type(enabled) is not bool:
             raise ValueError("LED state must be bool")
         with self.lock:
+            if self.armed_inhibited:
+                raise SessionStateError(
+                    "armed-inhibited attachment permits explicit disarm only"
+                )
             if self.revoked:
                 raise SessionStateError("control revoked")
             self.led = enabled
@@ -300,6 +329,8 @@ class ContinuousRuntime(MotorRuntime):
                     self.ack,
                     self.association_uncertain,
                     self.disarm_outcome,
+                    self.disarm_confirm_count,
+                    self.policy.disarm_confirm_heartbeats,
                 ),
                 self.observed,
                 self.observed_at,
@@ -320,4 +351,5 @@ class ContinuousRuntime(MotorRuntime):
                 self.in_flight,
                 self.last_send_at,
                 self.max_rc_gap,
+                self.armed_inhibited,
             )

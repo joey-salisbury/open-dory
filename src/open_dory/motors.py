@@ -48,12 +48,19 @@ class AxisConfig:
         )
 
 
+MIN_DISARM_CONFIRM_HEARTBEATS = 3
+MIN_DISARM_CONFIRM_SECONDS = 1.0
+
+
 @dataclass(frozen=True)
 class ControlConfig:
     """Continuous local policy with bounded movement command defaults.
 
     Pitch bounds are provisional, not independently hardware validated. There
     are no pulse, rest, campaign or frame-count limits in public control.
+    Disarm confirmation minimums (3 distinct fresh consistent disarmed
+    heartbeats and >= 1.0 s observation window post-ACK) are provisional
+    conservative criteria and cannot be weakened.
     """
 
     surge: AxisConfig = field(default_factory=AxisConfig)
@@ -64,6 +71,8 @@ class ControlConfig:
     transition_timeout: float = 2.0
     pitch_delta: int = 100
     pitch_polarity: int = 1
+    disarm_confirm_heartbeats: int = MIN_DISARM_CONFIRM_HEARTBEATS
+    disarm_confirm_seconds: float = MIN_DISARM_CONFIRM_SECONDS
 
     def __post_init__(self) -> None:
         for axis in (self.surge, self.yaw, self.heave):
@@ -82,6 +91,18 @@ class ControlConfig:
         if type(self.pitch_polarity) is not int or self.pitch_polarity not in (-1, 1):
             raise ValueError(
                 "pitch polarity must be -1 or 1; physical sign provisional"
+            )
+        if (
+            type(self.disarm_confirm_heartbeats) is not int
+            or self.disarm_confirm_heartbeats < MIN_DISARM_CONFIRM_HEARTBEATS
+        ):
+            raise ValueError(
+                f"disarm_confirm_heartbeats must be an integer >= {MIN_DISARM_CONFIRM_HEARTBEATS}"
+            )
+        _finite(self.disarm_confirm_seconds, "disarm_confirm_seconds")
+        if self.disarm_confirm_seconds < MIN_DISARM_CONFIRM_SECONDS:
+            raise ValueError(
+                f"disarm_confirm_seconds must be >= {MIN_DISARM_CONFIRM_SECONDS}"
             )
 
 
@@ -126,6 +147,8 @@ class TransitionStatus:
     acknowledgement: Optional[int]
     association_uncertain: bool
     disarm_outcome: Optional[str] = None
+    disarm_confirm_count: int = 0
+    disarm_confirm_required: int = MIN_DISARM_CONFIRM_HEARTBEATS
 
 
 @dataclass(frozen=True)
@@ -160,6 +183,7 @@ class MotorStatus:
     in_flight: bool
     last_send_at: Optional[float]
     max_rc_gap: float
+    armed_inhibited: bool = False
 
 
 class MotorControl:
@@ -174,12 +198,20 @@ class MotorControl:
         config: Optional[ControlConfig] = None,
         *,
         authorize_propulsion: bool = False,
+        allow_armed_attach: bool = False,
     ) -> None:
-        """Select continuous control explicitly, without arming the vehicle."""
+        """Select continuous control explicitly, without arming the vehicle.
+
+        ``allow_armed_attach=True`` is strictly unavailable on physical UDP
+        sessions and exists only for offline memory-transport validation of
+        armed-inhibited attachment and explicit manual disarm.
+        """
         if config is not None and not isinstance(config, ControlConfig):
             raise ValueError("ControlConfig required")
         self._client._start_public_motor(
-            config or ControlConfig(), authorize_propulsion
+            config or ControlConfig(),
+            authorize_propulsion,
+            allow_armed_attach=allow_armed_attach,
         )
 
     def _get(self, *, healthy: bool = True) -> ContinuousRuntime:

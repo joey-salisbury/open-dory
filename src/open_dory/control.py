@@ -7,12 +7,21 @@ import select
 import socket
 import threading
 import time
-from typing import Any
+from typing import Any, Optional
+
+from open_dory.exceptions import ControlAcquisitionError
 
 _REQUEST = (
     b"POST /v1/control HTTP/1.1\r\nHost: 192.168.1.1\r\n"
     b"Content-Type: application/json\r\nContent-Length: 20\r\n"
     b"Connection: close\r\n\r\n" + b'{"control":"obtain"}'
+)
+
+_EXPLICIT_DENY_STATUSES = (
+    "HTTP/1.1 401 ",
+    "HTTP/1.1 403 ",
+    "HTTP/1.1 409 ",
+    "HTTP/1.1 423 ",
 )
 
 
@@ -25,17 +34,25 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _validate(raw: bytes) -> bool:
+def _classify_response(raw: bytes) -> Optional[str]:
+    """Classify a complete HTTP response as ``granted`` or ``denied``.
+
+    Returns ``None`` while more bytes are required. Raises ``ValueError`` for
+    malformed, truncated, unexpected, or otherwise ambiguous responses.
+    """
     boundary = raw.find(b"\r\n\r\n")
     if boundary < 0:
         if len(raw) > 8192:
             raise ValueError("HTTP header too large")
-        return False
+        return None
     if boundary > 8192:
         raise ValueError("HTTP header too large")
     lines = raw[:boundary].decode("ascii").split("\r\n")
-    if lines[0] != "HTTP/1.1 200 OK":
-        raise ValueError("HTTP acquisition denied/unexpected status")
+    status_line = lines[0]
+    is_200 = status_line == "HTTP/1.1 200 OK"
+    is_explicit_http_deny = status_line.startswith(_EXPLICIT_DENY_STATUSES)
+    if not is_200 and not is_explicit_http_deny:
+        raise ValueError("HTTP acquisition ambiguous/unexpected status")
     headers = {}
     for line in lines[1:]:
         name, separator, value = line.partition(":")
@@ -43,38 +60,85 @@ def _validate(raw: bytes) -> bool:
         if not separator or not name or name != name.strip() or name in headers:
             raise ValueError("invalid/duplicate HTTP header")
         headers[name] = value.strip()
+    if "transfer-encoding" in headers or "content-encoding" in headers:
+        raise ValueError("unexpected HTTP framing/content type")
+    body = raw[boundary + 4 :]
+    if is_explicit_http_deny:
+        if "content-length" in headers:
+            length = headers["content-length"]
+            if (
+                not length.isascii()
+                or not length.isdecimal()
+                or not 0 <= int(length) <= 4096
+            ):
+                raise ValueError("unexpected HTTP framing/content type")
+            if len(body) < int(length):
+                return None
+            if len(body) != int(length):
+                raise ValueError("trailing HTTP bytes")
+        elif body:
+            raise ValueError("ambiguous HTTP denial body without Content-Length")
+        return "denied"
     length = headers.get("content-length", "")
     if (
         not length.isascii()
         or not length.isdecimal()
         or not 0 < int(length) <= 4096
-        or "transfer-encoding" in headers
-        or "content-encoding" in headers
         or headers.get("content-type", "").lower()
         not in ("application/json", "application/json; charset=utf-8")
     ):
         raise ValueError("unexpected HTTP framing/content type")
-    body = raw[boundary + 4 :]
     if len(body) < int(length):
-        return False
+        return None
     if len(body) != int(length):
         raise ValueError("trailing HTTP bytes")
     result = json.loads(body, object_pairs_hook=_unique)
+    if not isinstance(result, dict):
+        raise ValueError("HTTP acquisition ambiguous schema")
     if (
-        result != {"status": 0, "msg": "success", "data": {"controlrole": True}}
-        or type(result["status"]) is not int
-        or type(result["data"]["controlrole"]) is not bool
+        result == {"status": 0, "msg": "success", "data": {"controlrole": True}}
+        and type(result["status"]) is int
+        and type(result["data"]["controlrole"]) is bool
     ):
-        raise ValueError("HTTP acquisition denied/ambiguous schema")
-    return True
+        return "granted"
+    # Explicit denial requires valid, unambiguous rejection schema.
+    data = result.get("data")
+    if (
+        set(result.keys()) == {"status", "msg", "data"}
+        and type(result["status"]) is int
+        and type(result["msg"]) is str
+        and isinstance(data, dict)
+        and set(data.keys()) == {"controlrole"}
+        and type(data["controlrole"]) is bool
+        and data["controlrole"] is False
+    ):
+        return "denied"
+    if (
+        "status" in result
+        and type(result["status"]) is int
+        and result["status"] != 0
+        and type(result.get("msg")) is str
+        and (
+            not isinstance(data, dict)
+            or "controlrole" not in data
+            or data["controlrole"] is False
+        )
+    ):
+        return "denied"
+    raise ValueError("HTTP acquisition ambiguous schema")
 
 
-def obtain_control(stop: threading.Event, bind_address: str) -> None:
-    """One cancellable transaction with absolute 10s connect/2s response bounds.
+def _validate(raw: bytes) -> bool:
+    """Validate a strict grant response (compat helper for existing callers)."""
+    outcome = _classify_response(raw)
+    if outcome is None:
+        return False
+    if outcome == "granted":
+        return True
+    raise ValueError("HTTP acquisition denied/unexpected status")
 
-    Runs on the application's operation thread, not the maintenance worker.
-    No retry, redirect, release or automatic recovery is attempted.
-    """
+
+def _perform_obtain(stop: threading.Event, bind_address: str) -> str:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.bind((bind_address, 0))
@@ -132,8 +196,43 @@ def obtain_control(stop: threading.Event, bind_address: str) -> None:
                 if not part:
                     raise OSError("HTTP closed before complete grant")
                 raw += part
-                if _validate(raw):
-                    return
+                outcome = _classify_response(raw)
+                if outcome is not None:
+                    return outcome
         raise RuntimeError("acquisition cancelled; ownership unknown")
     finally:
         sock.close()
+
+
+def acquire_control_role(stop: threading.Event, bind_address: str) -> str:
+    """Attempt one cancellable control acquisition and classify outcome.
+
+    Returns ``"granted"`` on strict positive grant. Raises
+    ``ControlAcquisitionError(outcome="denied", ...)`` only on explicit HTTP
+    rejection, and ``ControlAcquisitionError(outcome="ambiguous", ...)`` on all
+    uncertain, timed-out, cancelled, malformed, or socket-error outcomes.
+    """
+    try:
+        outcome = _perform_obtain(stop, bind_address)
+    except ControlAcquisitionError:
+        raise
+    except Exception as exc:
+        raise ControlAcquisitionError(
+            "ambiguous", str(exc) or type(exc).__name__
+        ) from exc
+    if outcome == "granted":
+        return "granted"
+    raise ControlAcquisitionError(
+        "denied", "HTTP control acquisition explicitly denied"
+    )
+
+
+def obtain_control(stop: threading.Event, bind_address: str) -> None:
+    """One cancellable transaction with absolute 10s connect/2s response bounds.
+
+    Runs on the application's operation thread, not the maintenance worker.
+    No retry, redirect, release or automatic recovery is attempted.
+    """
+    outcome = _perform_obtain(stop, bind_address)
+    if outcome != "granted":
+        raise ValueError("HTTP acquisition denied/unexpected status")

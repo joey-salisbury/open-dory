@@ -23,9 +23,19 @@ def positive(value: float, name: str) -> float:
     return value
 
 
+MIN_DISARM_CONFIRM_HEARTBEATS = 3
+MIN_DISARM_CONFIRM_SECONDS = 1.0
+
+
 @dataclass(frozen=True)
 class MotorPolicy:
-    """Explicit local bounds, not experimentally validated safe envelopes."""
+    """Explicit local bounds, not experimentally validated safe envelopes.
+
+    Disarm confirmation minimums (3 distinct fresh consistent disarmed
+    heartbeats and >= 1.0 s observation window post-ACK) are provisional
+    conservative criteria, not hardware-validated guarantees, and cannot be
+    weakened through configuration.
+    """
 
     duration: float = 15.0
     interval: float = 0.1
@@ -33,6 +43,8 @@ class MotorPolicy:
     delta: int = 40
     frame_limit: int = 200
     transition_timeout: float = 2.0
+    disarm_confirm_heartbeats: int = MIN_DISARM_CONFIRM_HEARTBEATS
+    disarm_confirm_seconds: float = MIN_DISARM_CONFIRM_SECONDS
 
     def __post_init__(self) -> None:
         for name in ("duration", "interval", "lifetime", "transition_timeout"):
@@ -43,6 +55,21 @@ class MotorPolicy:
             raise ValueError("delta must be an integer in 1..200")
         if type(self.frame_limit) is not int or self.frame_limit < 1:
             raise ValueError("frame_limit must be a positive integer")
+        if (
+            type(self.disarm_confirm_heartbeats) is not int
+            or self.disarm_confirm_heartbeats < MIN_DISARM_CONFIRM_HEARTBEATS
+        ):
+            raise ValueError(
+                f"disarm_confirm_heartbeats must be an integer >= {MIN_DISARM_CONFIRM_HEARTBEATS}"
+            )
+        if (
+            isinstance(self.disarm_confirm_seconds, bool)
+            or not math.isfinite(self.disarm_confirm_seconds)
+            or self.disarm_confirm_seconds < MIN_DISARM_CONFIRM_SECONDS
+        ):
+            raise ValueError(
+                f"disarm_confirm_seconds must be finite and >= {MIN_DISARM_CONFIRM_SECONDS}"
+            )
 
 
 def motor_frame(kind: str, sequence: int, axes: tuple[int, int, int]) -> bytes:
@@ -87,6 +114,7 @@ class MotorRuntime:
         *,
         authorize: bool,
         clock: Callable[[], float] = time.monotonic,
+        armed_inhibited: bool = False,
     ) -> None:
         if authorize is not True:
             raise AuthorizationRequiredError(
@@ -102,18 +130,24 @@ class MotorRuntime:
         self.intent: Optional[tuple[int, float, float, tuple[int, int, int]]] = None
         self.last_number = -1
         self.inhibited = True
+        self.armed_inhibited = bool(armed_inhibited)
         self.revoked = False
         self.reason: Optional[str] = None
-        self.phase = "DISARMED"
-        self.observed: Optional[bool] = False
+        self.phase = "ARMED" if self.armed_inhibited else "DISARMED"
+        self.observed: Optional[bool] = True if self.armed_inhibited else False
         self.observed_at = self.started
         self.freshness: Optional[float] = None
         self.pending: Optional[str] = None
         self.sent_at: Optional[float] = None
         self.ack: Optional[int] = None
+        self.disarm_ack_at: Optional[float] = None
+        self.disarm_confirm_count = 0
+        self.disarm_confirm_first_at: Optional[float] = None
+        self.disarm_confirm_last_at: Optional[float] = None
+        self.disarm_confirm_tuple: Optional[tuple[Any, Any, Any]] = None
         self.disarm_outcome: Optional[str] = None
         self.association_uncertain = False
-        self.arm_attempted = False
+        self.arm_attempted = bool(self.armed_inhibited)
         self.command_due: Optional[str] = None
         self.center_due = False
         self.next_rc = self.started
@@ -123,6 +157,12 @@ class MotorRuntime:
         self.in_flight = False
         self.events: list[dict[str, Any]] = []
         self.continuous = False
+
+    def _reset_disarm_confirmation(self) -> None:
+        self.disarm_confirm_count = 0
+        self.disarm_confirm_first_at = None
+        self.disarm_confirm_last_at = None
+        self.disarm_confirm_tuple = None
 
     def _observed_fresh(self) -> bool:
         if self.observed is None:
@@ -144,6 +184,10 @@ class MotorRuntime:
                 observed_at=self.observed_at,
                 command_acceptance=self.ack,
                 disarm_outcome=self.disarm_outcome,
+                disarm_confirm_count=self.disarm_confirm_count,
+                disarm_confirm_required=self.policy.disarm_confirm_heartbeats,
+                disarm_confirm_window_seconds=self.policy.disarm_confirm_seconds,
+                armed_inhibited=self.armed_inhibited,
                 association_uncertain=self.association_uncertain,
                 movement_inhibited=self.inhibited,
                 revoked=self.revoked,
@@ -164,6 +208,10 @@ class MotorRuntime:
         with self.lock:
             if self.revoked or self.clock() >= self.deadline:
                 raise SessionStateError("motor run revoked/expired")
+            if self.armed_inhibited and armed:
+                raise SessionStateError(
+                    "arm disabled on armed-inhibited attachment; explicit disarm only"
+                )
             if armed and (
                 self.arm_attempted
                 or self.phase != "DISARMED"
@@ -173,6 +221,8 @@ class MotorRuntime:
             if armed:
                 self.arm_attempted = True
                 self.disarm_outcome = None
+                self.disarm_ack_at = None
+                self._reset_disarm_confirmation()
             else:
                 if self.pending == "disarm":
                     raise SessionStateError(
@@ -182,7 +232,7 @@ class MotorRuntime:
                     self._invalidate()
                     self.pending = None
                     self.command_due = None
-                    self.center_due = True
+                    self.center_due = not self.armed_inhibited
                     self.phase = "UNCERTAIN"
                     self.association_uncertain = True
                     self.disarm_outcome = "refused_unknown_or_stale"
@@ -198,7 +248,7 @@ class MotorRuntime:
                     if self.phase == "DISARMED":
                         self._invalidate()
                         self.command_due = None
-                        self.center_due = True
+                        self.center_due = not self.armed_inhibited
                         self.disarm_outcome = "already_observed_disarmed"
                         self._event(
                             "disarm_withheld",
@@ -209,7 +259,7 @@ class MotorRuntime:
                         self._invalidate()
                         self.pending = None
                         self.command_due = None
-                        self.center_due = True
+                        self.center_due = not self.armed_inhibited
                         self.phase = "DISARMED"
                         self.disarm_outcome = "cancelled_unsent_arm"
                         self._event(
@@ -220,7 +270,7 @@ class MotorRuntime:
                     self._invalidate()
                     self.pending = None
                     self.command_due = None
-                    self.center_due = True
+                    self.center_due = not self.armed_inhibited
                     self.phase = "UNCERTAIN"
                     self.association_uncertain = True
                     self.disarm_outcome = "refused_observed_disarmed_uncertain"
@@ -235,10 +285,14 @@ class MotorRuntime:
                 if self.pending is not None or self.phase == "UNCERTAIN":
                     self.association_uncertain = True
                 self.disarm_outcome = "pending"
+                self.disarm_ack_at = None
+                self._reset_disarm_confirmation()
             self._invalidate()
             self.pending = "arm" if armed else "disarm"
             self.command_due = self.pending
-            self.center_due = True
+            # Armed-inhibited attachment must never emit RC_CHANNELS_OVERRIDE,
+            # including neutral RC vectors.
+            self.center_due = not self.armed_inhibited
             self.sent_at = None
             self.ack = None
             self.phase = "ARMING" if armed else "DISARMING"
@@ -255,7 +309,7 @@ class MotorRuntime:
         """Invalidate motion immediately; return whether a send was in flight."""
         with self.lock:
             self._invalidate()
-            self.center_due = True
+            self.center_due = not self.armed_inhibited
             if self.pending == "arm":
                 self.command_due = None
                 self.phase = "UNCERTAIN"
@@ -271,6 +325,10 @@ class MotorRuntime:
         with self.lock:
             if self.revoked:
                 raise SessionStateError("motor run revoked")
+            if self.armed_inhibited:
+                raise SessionStateError(
+                    "armed-inhibited attachment permits explicit disarm only"
+                )
             self.cancel()
             self.owner = owner
             return self.generation
@@ -278,6 +336,10 @@ class MotorRuntime:
     def enable(self) -> int:
         """Deliberately acknowledge centered restart; never arm automatically."""
         with self.lock:
+            if self.armed_inhibited:
+                raise SessionStateError(
+                    "armed-inhibited attachment permits explicit disarm only"
+                )
             if (
                 self.revoked
                 or self.phase != "ARMED"
@@ -310,6 +372,10 @@ class MotorRuntime:
         if any(abs(v) > 1 for v in (surge, heave, yaw)):
             raise ValueError("axes must be in -1..1")
         with self.lock:
+            if self.armed_inhibited:
+                raise SessionStateError(
+                    "armed-inhibited attachment permits explicit disarm only"
+                )
             now = self.clock()
             if not created <= now < expires <= created + self.policy.lifetime:
                 raise ValueError("intent stale, future-dated or overlong")
@@ -334,6 +400,7 @@ class MotorRuntime:
                 if self.pending == "disarm":
                     self.disarm_outcome = "unconfirmed_revoked"
                 self._invalidate()
+                self._reset_disarm_confirmation()
                 self.revoked = True
                 self.reason = reason
                 self.observed = None
@@ -348,6 +415,10 @@ class MotorRuntime:
             now = self.clock()
             if self.revoked or now >= self.deadline:
                 raise SessionStateError("motor send revoked/expired")
+            if self.armed_inhibited and kind != "disarm":
+                raise SessionStateError(
+                    "armed-inhibited attachment forbids non-disarm transmission"
+                )
             if kind == "rc" and axes != (0, 0, 0):
                 if (
                     self.inhibited
@@ -377,13 +448,76 @@ class MotorRuntime:
         with self.lock:
             if self.revoked:
                 return
+            now = self.clock()
             if name == "HEARTBEAT":
+                if self.freshness is not None and not (
+                    0.0 <= now - at <= self.freshness
+                ):
+                    self._event("heartbeat_ignored", reason="stale_or_future")
+                    return
+                if at < self.observed_at:
+                    self._event("heartbeat_ignored", reason="out_of_order")
+                    return
                 armed = bool(fields["base_mode"] & 128)
+                hb_tuple = (
+                    fields.get("base_mode"),
+                    fields.get("custom_mode"),
+                    fields.get("system_status"),
+                )
                 self.observed, self.observed_at = armed, at
                 if armed and self.phase == "DISARMED":
                     self.revoke("unexpected arming")
+                    return
                 if not armed and self.phase == "ARMED":
                     self.revoke("unexpected disarming")
+                    return
+                if (
+                    self.pending == "disarm"
+                    and self.phase == "DISARMING"
+                    and self.sent_at is not None
+                    and self.disarm_ack_at is not None
+                    and at >= self.disarm_ack_at
+                ):
+                    if armed:
+                        if self.disarm_confirm_count > 0:
+                            self._event(
+                                "disarm_confirm_reset",
+                                reason="armed_heartbeat",
+                                previous_count=self.disarm_confirm_count,
+                            )
+                        self._reset_disarm_confirmation()
+                    else:
+                        distinct = (
+                            self.disarm_confirm_last_at is None
+                            or at > self.disarm_confirm_last_at
+                        )
+                        if distinct:
+                            if (
+                                self.disarm_confirm_tuple is None
+                                or hb_tuple == self.disarm_confirm_tuple
+                            ):
+                                self.disarm_confirm_count += 1
+                                if self.disarm_confirm_first_at is None:
+                                    self.disarm_confirm_first_at = at
+                                self.disarm_confirm_last_at = at
+                                self.disarm_confirm_tuple = hb_tuple
+                                self._event(
+                                    "disarm_confirm_heartbeat",
+                                    count=self.disarm_confirm_count,
+                                    required=self.policy.disarm_confirm_heartbeats,
+                                    elapsed_since_ack=at - self.disarm_ack_at,
+                                )
+                            else:
+                                self._event(
+                                    "disarm_confirm_reset",
+                                    reason="inconsistent_heartbeat_tuple",
+                                    previous_tuple=self.disarm_confirm_tuple,
+                                    new_tuple=hb_tuple,
+                                )
+                                self.disarm_confirm_count = 1
+                                self.disarm_confirm_first_at = at
+                                self.disarm_confirm_last_at = at
+                                self.disarm_confirm_tuple = hb_tuple
             if (
                 name == "COMMAND_ACK"
                 and self.pending is not None
@@ -393,31 +527,70 @@ class MotorRuntime:
                 and fields.get("target_system", 0) in (0, 255)
                 and fields.get("target_component", 0) in (0, 190)
             ):
-                self.ack = int(fields["result"])
-                self._event(
-                    "ack",
-                    result=self.ack,
-                    association_uncertain=self.association_uncertain,
-                )
-                if self.ack != 0:
-                    if self.pending == "disarm":
-                        self.disarm_outcome = "rejected"
-                    self.phase = "UNCERTAIN"
-                    self._invalidate()
+                result = int(fields["result"])
+                if (
+                    self.pending == "disarm"
+                    and result == 0
+                    and self.disarm_ack_at is not None
+                ):
+                    # Ignore duplicate success ACKs so confirmation window is not reset.
+                    self._event("ack_duplicate", result=result)
+                else:
+                    self.ack = result
+                    self._event(
+                        "ack",
+                        result=self.ack,
+                        association_uncertain=self.association_uncertain,
+                    )
+                    if self.ack != 0:
+                        if self.pending == "disarm":
+                            self.disarm_outcome = "rejected"
+                            self.disarm_ack_at = None
+                            self._reset_disarm_confirmation()
+                        self.phase = "UNCERTAIN"
+                        self._invalidate()
+                    elif self.pending == "disarm":
+                        self.disarm_ack_at = at
+                        self._reset_disarm_confirmation()
             if (
-                self.pending is not None
+                self.pending == "arm"
                 and self.sent_at is not None
                 and self.ack == 0
                 and self.observed_at >= self.sent_at
-                and self.observed == (self.pending == "arm")
+                and self.observed is True
                 and self.phase != "UNCERTAIN"
             ):
-                if self.pending == "disarm":
-                    self.disarm_outcome = "confirmed_disarmed"
-                self.phase = "ARMED" if self.observed else "DISARMED"
-                self._event("transition_complete", action=self.pending)
+                self.phase = "ARMED"
+                self._event("transition_complete", action="arm")
                 self.pending = None
                 # Explicit enable + fresh submission still required.
+            elif (
+                self.pending == "disarm"
+                and self.sent_at is not None
+                and self.ack == 0
+                and self.disarm_ack_at is not None
+                and self.observed is False
+                and self._observed_fresh()
+                and self.disarm_confirm_count >= self.policy.disarm_confirm_heartbeats
+                and self.disarm_confirm_last_at is not None
+                and (
+                    self.disarm_confirm_last_at - self.disarm_ack_at
+                    >= self.policy.disarm_confirm_seconds
+                )
+                and self.phase != "UNCERTAIN"
+            ):
+                self.disarm_outcome = "confirmed_disarmed"
+                self.phase = "DISARMED"
+                self._event(
+                    "transition_complete",
+                    action="disarm",
+                    confirm_heartbeats=self.disarm_confirm_count,
+                    confirm_window=self.disarm_confirm_last_at - self.disarm_ack_at,
+                )
+                self.pending = None
+                self.disarm_ack_at = None
+                # Explicit enable + fresh submission still required (and never
+                # permitted on armed-inhibited attachments).
 
     def tick(
         self,
@@ -433,17 +606,31 @@ class MotorRuntime:
             ):
                 self.revoke("run time/frame budget exhausted")
                 return
-            if (
-                self.sent_at is not None
-                and self.pending is not None
-                and now - self.sent_at >= self.policy.transition_timeout
-            ):
-                if self.pending == "disarm":
-                    self.disarm_outcome = "unconfirmed_timeout"
-                self.phase = "UNCERTAIN"
-                self._invalidate()
-                self.sent_at = None
-                self._event("transition_timeout", action=self.pending)
+            if self.pending is not None:
+                if (
+                    self.pending == "disarm"
+                    and self.ack == 0
+                    and self.disarm_ack_at is not None
+                ):
+                    confirm_timeout = max(
+                        self.policy.transition_timeout,
+                        self.policy.disarm_confirm_seconds + 4.0,
+                    )
+                    timed_out = now - self.disarm_ack_at >= confirm_timeout
+                else:
+                    timed_out = (
+                        self.sent_at is not None
+                        and now - self.sent_at >= self.policy.transition_timeout
+                    )
+                if timed_out:
+                    if self.pending == "disarm":
+                        self.disarm_outcome = "unconfirmed_timeout"
+                        self.disarm_ack_at = None
+                        self._reset_disarm_confirmation()
+                    self.phase = "UNCERTAIN"
+                    self._invalidate()
+                    self.sent_at = None
+                    self._event("transition_timeout", action=self.pending)
             if self.intent is not None and now >= self.intent[2]:
                 self._invalidate()
                 self.next_rc = now
@@ -464,7 +651,18 @@ class MotorRuntime:
                     "disarm_withheld",
                     reason="not_freshly_observed_armed_at_send",
                 )
-            if self.command_due is not None:
+            if self.armed_inhibited:
+                # Never emit periodic RC_CHANNELS_OVERRIDE (even neutral), arm,
+                # or extra heartbeat frames while attached armed-inhibited.
+                if self.command_due == "disarm":
+                    kind = "disarm"
+                    axes = (0, 0, 0)
+                    self.center_due = False
+                    self.command_due = None
+                    self.sent_at = now
+                else:
+                    return
+            elif self.command_due is not None:
                 # Send a center first on every transition, without delaying disarm
                 # behind an unacknowledgeable center or a full RC period.
                 kind = "rc" if self.center_due else self.command_due

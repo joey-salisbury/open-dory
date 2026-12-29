@@ -220,9 +220,15 @@ def _status_text_and_tone(view: PilotViewState) -> tuple[str, str]:
         return "▲ Unconfirmed Disarm", "danger"
     if state == "Armed":
         return "▲ ARMED", "armed"
+    if state == "Disarming":
+        return "◌ Disarming (confirming…)", "armed"
     if state == "Ready/disarmed":
         return "● Ready / Disarmed", "ready"
     if state == "Observing":
+        if view.acquisition_outcome == "denied":
+            return "▲ Control Denied · Observing", "danger"
+        if view.acquisition_outcome == "ambiguous":
+            return "▲ Ownership Ambiguous · Observing", "danger"
         return "● Observing (Read-only)", "info"
     if state in ("Connecting", "Initializing", "Requesting telemetry"):
         return f"◌ {state}", "info"
@@ -631,13 +637,15 @@ class StateCard(QFrame):
             show_warning = True
             show_retry = view.can_retry
             show_connect = True
-            connect_text = "Options…"
+            connect_text = "Reconnect to Dory"
             show_simulate = True
             show_recovery = True
             footnote = (
-                "Automatic disarm recovery is disabled. Use Observe Vehicle State "
-                "(F7) for read-only telemetry; if thrusters remain active, use the "
-                "official CHASING app or independent safe intervention."
+                "Automatic disarm recovery is disabled, and armed-state control "
+                "reacquisition is unavailable on physical UDP sessions. Use "
+                "Observe Vehicle State (F7) for read-only telemetry; if thrusters "
+                "remain active, use the official CHASING app or independent safe "
+                "intervention."
             )
         elif recovery_complete:
             eyebrow = "RECOVERY COMPLETE"
@@ -709,6 +717,9 @@ class StateCard(QFrame):
                     "or Connect to Dory to authorize a live session."
                 )
             show_connect = True
+            connect_text = (
+                "Reconnect to Dory" if view.has_attempted else "Connect to Dory"
+            )
             show_simulate = True
             show_recovery = True
             footnote = (

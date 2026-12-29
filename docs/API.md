@@ -55,9 +55,38 @@ connection sends native session traffic but no outbound MAVLink or HTTP grant.
 
 Initialization waits up to `readiness_timeout` (default 5 s) for a fresh expected
 disarmed heartbeat before acquisition. It does not wait away an unsafe identity
-or state. Physical initialization includes conservative settling/GCS timing;
-allow approximately 45 s, not merely request-response latency. Ambiguity or
-failure consumes the session. Runtime state/heartbeat loss revokes control.
+or state. Physical initialization includes conservative settling/GCS timing
+isolated in `InitializationTimingPolicy` (retaining the 15 s settle and 10 s
+GCS-heartbeat defaults on UDP pending separate hardware validation); allow
+approximately 45 s, not merely request-response latency. Ambiguity or failure in
+`initialize_control()` consumes the session. Runtime state/heartbeat loss
+revokes control.
+
+### Progressive connection stages
+
+`DoryClient` also separates connection stages so observation can be preserved
+when control acquisition is denied or ambiguous:
+
+1. **Native connectivity:** `connect()` opens the native session without HTTP or
+   outbound MAVLink.
+2. **Video and telemetry observation:** `video.start()`, `telemetry`, and
+   `readiness` (`SessionReadiness`) remain independently usable.
+3. **Explicit control acquisition:** `acquire_control(authorize_control=True)`
+   attempts HTTP acquisition once and returns `ControlAcquisitionResult` with
+   `outcome` in `("granted", "denied", "ambiguous")` (`remote_ownership` stays
+   `"unknown"`). Only explicit rejection produces `"denied"`; uncertain,
+   malformed, cancelled, or timed-out outcomes produce `"ambiguous"`. When
+   denied or ambiguous, the client stays `CONNECTED` in read-only observation
+   without retrying acquisition or assuming ownership release.
+4. **Evidence-based readiness and timing:** `client.readiness` reports the
+   current heartbeat tuple, age, freshness, consecutive consistent heartbeat
+   count, acquisition outcome, and `InitializationTimingPolicy`.
+5. **Motor-runtime attachment:** `attach_armed_inhibited()` and
+   `motors.start(..., allow_armed_attach=True)` are **unconditionally unavailable
+   on physical UDP sessions** and exist strictly for offline `memory`-transport
+   validation of armed-inhibited attachment (emitting no periodic
+   `RC_CHANNELS_OVERRIDE`, including neutral vectors, and permitting only an
+   explicitly requested simulated disarm).
 
 ## Supported operations
 
@@ -109,9 +138,13 @@ the defaults are surge/heave ±60 and yaw ±40 RC command units.
   freshly observed armed. If already observed disarmed, it cancels local motion
   without transmitting disarm and records `disarm_outcome="already_observed_disarmed"`.
   If the vehicle state is unknown, stale, or uncertain while reporting disarmed,
-  it raises `SessionStateError` and records the refusal reason. Inspect
-  `motors.status.transition.disarm_outcome`; withholding a command never proves
-  physical stopping. `close()` alone is not disarm.
+  it raises `SessionStateError` and records the refusal reason. Protocol disarm
+  confirmation conservatively requires a correlated successful `COMMAND_ACK`,
+  at least **3** consecutive distinct, fresh, consistent disarmed heartbeats,
+  and a minimum **1.0 s** observation window post-ACK (provisional defaults that
+  cannot be weakened via public configuration). Inspect
+  `motors.status.transition.disarm_outcome`; withholding or confirming protocol
+  disarm never proves physical stopping. `close()` alone is not disarm.
 
 Configure version/parameters/rich telemetry before selecting motors: blocking
 request operations are excluded afterward. Video/status/telemetry remain usable.

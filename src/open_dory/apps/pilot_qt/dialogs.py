@@ -186,9 +186,12 @@ class ConnectDialog(QDialog):
         self.manual_warning_title.setObjectName("SafetyWarningTitle")
         self.manual_warning_label = QLabel(
             "Thrusters may remain engaged if communications are lost. "
-            "Automatic disarm recovery is disabled pending safety validation. "
-            "Maintain direct supervision and an independent means of intervention. "
-            "Do not retrieve, handle, or disconnect the tether on an actively "
+            "Automatic disarm recovery is disabled and armed-state control "
+            "reacquisition is unavailable on physical UDP sessions pending "
+            "safety validation. If control acquisition is denied or ambiguous, "
+            "observation stays active with controls inhibited. Maintain direct "
+            "supervision and an independent means of intervention. Do not "
+            "retrieve, handle, or disconnect the tether on an actively "
             "propelling Dory to stop it."
         )
         self.manual_warning_label.setObjectName("SafetyWarningBody")

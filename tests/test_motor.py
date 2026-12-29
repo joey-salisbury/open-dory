@@ -166,6 +166,12 @@ def test_uncertain_arm_retains_explicit_disarm(outcome):
         assert sends[-1][1] == "disarm"
         ack(motor, clock)
         hb(motor, clock, False)
+        assert motor.phase == "DISARMING"
+        clock.now += 0.5
+        hb(motor, clock, False)
+        assert motor.phase == "DISARMING"
+        clock.now += 0.6  # >= 1.0 s post-ACK with 3rd distinct consistent heartbeat
+        hb(motor, clock, False)
         state = motor.snapshot()
         assert state["phase"] == "DISARMED"
         assert state["disarm_outcome"] == "confirmed_disarmed"
@@ -477,7 +483,9 @@ def test_mock_concrete_udp_motor_branch(monkeypatch):
 
     monkeypatch.setattr("open_dory.mavlink.transport.UdpMavlinkTransport", Transport)
     monkeypatch.setattr("open_dory.netcode.lifecycle.NetcodeSessionManager", Manager)
-    monkeypatch.setattr("open_dory.control.obtain_control", lambda *args: None)
+    monkeypatch.setattr(
+        "open_dory.control.acquire_control_role", lambda *args: "granted"
+    )
     with DoryClient(transport="udp", authorize_connect=True) as client:
         monkeypatch.setattr(client, "_wait", lambda seconds: None)
         client.initialize_control(authorize_control=True)

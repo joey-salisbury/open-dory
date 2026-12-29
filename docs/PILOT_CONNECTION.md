@@ -106,13 +106,38 @@ and `Connection failed`.
 
 ### Initialization timing
 
-`initialize_control()` currently includes 25 seconds of unconditional fixed
-waits (a 15 s settle wait and a 10 s GCS-heartbeat wait) within roughly 28 s
-total physical control initialization on UDP. When enhanced telemetry
-initialization is enabled, `configure_telemetry(profile="rich", skip_if_active=True)`
-can add roughly 30 s if the seven core telemetry types are not already actively
-streaming. Optional telemetry configuration failures do not block piloting while
-the session remains connected and control-initialized.
+`initialize_control()` isolates its waits inside `InitializationTimingPolicy`
+while retaining the existing defaults: 25 seconds of unconditional fixed waits
+(a 15 s settle wait and a 10 s GCS-heartbeat wait) within roughly 28 s total
+physical control initialization on UDP (accelerated to 0.03 s / 0.03 s on
+`memory`). These waits originated as experimental observation windows, not
+proven firmware prerequisites, and will remain unchanged until separately
+validated on hardware. When enhanced telemetry initialization is enabled,
+`configure_telemetry(profile="rich", skip_if_active=True)` can add roughly 30 s
+if the seven core telemetry types are not already actively streaming. Optional
+telemetry configuration failures do not block piloting while the session
+remains connected and control-initialized.
+
+### Progressive connection and Connect / Reconnect workflow
+
+Pilot presents a unified **Connect to Dory** / **Reconnect to Dory** flow that
+separates native connectivity, video/telemetry observation, explicit control
+acquisition, evidence-based readiness, and motor-runtime attachment:
+
+- If a physical UDP vehicle reports an armed or non-`(0, 2, 4)` heartbeat, or if
+  HTTP control acquisition is **denied** (explicit rejection) or **ambiguous**
+  (timeout, cancel, malformed response, or socket error), Pilot preserves
+  read-only video and telemetry observation with controls inhibited rather than
+  closing the session or automatically retrying acquisition.
+- **Denied** and **ambiguous** ownership outcomes are reported distinctly, and
+  remote ownership always remains `unknown`.
+- Armed-state control reacquisition remains **unconditionally unavailable on
+  physical UDP sessions** pending separate hardware safety validation. Offline
+  `memory`-transport tests exercise armed-inhibited attachment (zero periodic
+  `RC_CHANNELS_OVERRIDE`, including neutral vectors) and explicit manual disarm
+  using provisional sustained protocol-confirmation criteria (3 consecutive
+  distinct, fresh, consistent disarmed heartbeats and >= 1.0 s observation
+  window following a correlated successful `COMMAND_ACK`).
 
 ## Network configuration
 

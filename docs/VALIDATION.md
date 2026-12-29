@@ -105,6 +105,13 @@ crash-stop behavior, or guaranteed physical recovery.
 
 ## Operating limitations
 
+- **Progressive connection and armed-state reacquisition (offline-only):**
+  Separation of observation from explicit control acquisition (`denied` vs
+  `ambiguous`), isolated `InitializationTimingPolicy` (retaining 15 s / 10 s UDP
+  defaults), sustained protocol disarm confirmation (3 distinct fresh consistent
+  disarmed heartbeats and >= 1.0 s post-ACK), and armed-inhibited attachment
+  (zero periodic `RC_CHANNELS_OVERRIDE`, unconditionally disabled on physical
+  UDP) are offline-tested only and **not** hardware-validated.
 - **No physical-stop guarantee:** OpenDory is experimental software, not a
   verified fail-safe mechanism. Local cancellation, centered commands,
   protocol disarm ACKs, `CONFIRMED_DISARMED`, and application closure or crash

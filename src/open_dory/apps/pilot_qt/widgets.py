@@ -373,6 +373,7 @@ class DiagnosticsDrawer(QFrame):
             f"state={view.connection_state}  session={view.session_mode}  "
             f"phase={view.transition_phase}  hb={view.heartbeat_tuple}  "
             f"observed_armed={view.observed_armed}  "
+            f"acq={view.acquisition_outcome}  "
             f"fresh={view.fresh}  revoked={view.revoked}  inhibited={view.movement_inhibited}",
             f"telemetry_init={init_txt}",
             f"observed_types={types_txt}",

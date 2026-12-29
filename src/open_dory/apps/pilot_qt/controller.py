@@ -151,6 +151,10 @@ class PilotViewState:
     can_cancel: bool = False
     can_observe: bool = True
     can_recover: bool = False
+    acquisition_outcome: str = "not_attempted"
+    acquisition_reason: str = ""
+    has_attempted: bool = False
+    armed_reacquisition_available: bool = False
     can_arm: bool = False
     can_disarm: bool = False
     can_control_lights: bool = False
@@ -335,13 +339,78 @@ def _initialize_with_telemetry(
     enhanced_telemetry: bool,
     connection: Optional[PilotConnection] = None,
 ) -> None:
-    """Initialize control, optionally request rich telemetry, then start motors.
+    """Progressive init: observe first, acquire control explicitly, start motors.
 
-    Optional telemetry-configuration failures do not block piloting when the
-    session remains connected and control-initialized. Substantive connection,
-    authorization, and session-state errors always propagate.
+    On physical UDP sessions, if the vehicle reports a non-disarmed state or
+    explicit control acquisition is denied/ambiguous, preserves read-only
+    observation (video and telemetry stay active) without sending propulsion
+    commands or retrying acquisition. Substantive connection, authorization,
+    and session-state errors always propagate.
     """
     client.connect()
+    if (
+        connection is not None
+        and not getattr(client, "_simulated", False)
+        and getattr(client, "readiness", None) is not None
+        and hasattr(client, "acquire_control")
+    ):
+        connection.state = "Observing"
+        stop_event = getattr(connection, "stop", None)
+        # Wait briefly for a fresh heartbeat before attempting HTTP acquisition
+        # so an already-armed physical vehicle stays observation-only without
+        # triggering HTTP control acquisition or tearing down video/telemetry.
+        deadline = time.monotonic() + 5.0
+        hb_tuple: Optional[tuple[int, int, int]] = None
+        while time.monotonic() < deadline and (
+            stop_event is None or not stop_event.is_set()
+        ):
+            readiness = getattr(client, "readiness", None)
+            if readiness is not None and readiness.heartbeat_fresh:
+                hb_tuple = readiness.heartbeat_tuple
+                break
+            if client.status.state != "CONNECTED":
+                break
+            if stop_event is not None:
+                stop_event.wait(0.05)
+            else:
+                time.sleep(0.05)
+        if hb_tuple is not None and hb_tuple != (0, 2, 4):
+            reason = (
+                f"Vehicle reports {hb_tuple} — armed-state control reacquisition "
+                "is unavailable on physical UDP sessions. Observing read-only; "
+                "no HTTP acquisition or propulsion commands sent."
+            )
+            connection.observation_only = True
+            connection.control_inhibited_reason = reason
+            connection.result["acquisition"] = {
+                "outcome": "not_attempted",
+                "reason": reason,
+            }
+            return
+        if hasattr(client, "acquire_control") and hb_tuple == (0, 2, 4):
+            acq = client.acquire_control(authorize_control=True)
+            connection.result["acquisition"] = {
+                "outcome": acq.outcome,
+                "reason": acq.reason,
+                "remote_ownership": acq.remote_ownership,
+            }
+            if acq.outcome != "granted":
+                if acq.outcome == "denied":
+                    reason = (
+                        "Control acquisition explicitly denied — observing read-only "
+                        "(no automatic retry; remote ownership unknown). "
+                        "Physical thruster state is unknown from telemetry alone."
+                    )
+                else:
+                    reason = (
+                        "Control ownership ambiguous — control inhibited, observing "
+                        "read-only (no automatic retry; remote ownership unknown). "
+                        "Physical thruster state is unknown from telemetry alone."
+                    )
+                connection.observation_only = True
+                connection.control_inhibited_reason = reason
+                return
+            connection.state = "Initializing"
     client.initialize_control(authorize_control=True, authorize_led=authorize_led)
     if enhanced_telemetry:
         if connection is not None:
@@ -1241,6 +1310,21 @@ class SessionCoordinator(QObject):
         heartbeat_fresh = False
         led_authorized = False
 
+        acq_info = conn.result.get("acquisition")
+        if isinstance(acq_info, dict):
+            acquisition_outcome = str(acq_info.get("outcome") or "not_attempted")
+            acquisition_reason = str(acq_info.get("reason") or "")
+        elif client is not None:
+            acquisition_outcome = str(
+                getattr(client.status, "acquisition", "not_attempted")
+                or "not_attempted"
+            )
+            acquisition_reason = ""
+        else:
+            acquisition_outcome = "not_attempted"
+            acquisition_reason = ""
+        inhibited_reason = str(getattr(conn, "control_inhibited_reason", "") or "")
+
         telemetry_init_info = conn.result.get("telemetry_init")
         if isinstance(telemetry_init_info, dict):
             telemetry_init_status = str(
@@ -1374,6 +1458,10 @@ class SessionCoordinator(QObject):
                 can_cancel=True,
                 can_observe=False,
                 can_recover=False,
+                acquisition_outcome=acquisition_outcome,
+                acquisition_reason=acquisition_reason,
+                has_attempted=self._has_attempted,
+                armed_reacquisition_available=False,
                 can_arm=can_arm,
                 can_disarm=can_disarm,
                 can_control_lights=led_authorized and mstat.fresh and not mstat.revoked,
@@ -1492,16 +1580,19 @@ class SessionCoordinator(QObject):
                     "Physical vehicle state unknown; operator intervention required."
                 )
         else:
-            obs_msg = (
-                "Observing read-only (no HTTP or propulsion commands). "
-                + (
-                    f"Heartbeat={heartbeat_tuple} age={heartbeat_age:.1f}s "
-                    f"({'fresh' if heartbeat_fresh else 'stale'}). "
-                    if heartbeat_tuple is not None and heartbeat_age is not None
-                    else "Waiting for vehicle heartbeat. "
+            if inhibited_reason and conn.observation_only and conn.session_ready:
+                obs_msg = inhibited_reason
+            else:
+                obs_msg = (
+                    "Observing read-only (no HTTP or propulsion commands). "
+                    + (
+                        f"Heartbeat={heartbeat_tuple} age={heartbeat_age:.1f}s "
+                        f"({'fresh' if heartbeat_fresh else 'stale'}). "
+                        if heartbeat_tuple is not None and heartbeat_age is not None
+                        else "Waiting for vehicle heartbeat. "
+                    )
+                    + "Physical thruster state is unknown from telemetry alone."
                 )
-                + "Physical thruster state is unknown from telemetry alone."
-            )
             status_msg = conn.error or (
                 obs_msg
                 if conn.observation_only and conn.session_ready
@@ -1545,6 +1636,10 @@ class SessionCoordinator(QObject):
             can_cancel=can_cancel,
             can_observe=can_observe,
             can_recover=can_recover,
+            acquisition_outcome=acquisition_outcome,
+            acquisition_reason=acquisition_reason,
+            has_attempted=self._has_attempted,
+            armed_reacquisition_available=False,
             controls_enabled=False,
             transition_phase=conn.state.upper().replace(" ", "_"),
             heartbeat_tuple=heartbeat_tuple,

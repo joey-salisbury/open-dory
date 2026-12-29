@@ -67,7 +67,7 @@ def test_udp_branch_shared_transport_and_cleanup(monkeypatch, fail_send):
 
     monkeypatch.setattr("open_dory.mavlink.transport.UdpMavlinkTransport", Transport)
     monkeypatch.setattr("open_dory.netcode.lifecycle.NetcodeSessionManager", Manager)
-    monkeypatch.setattr("open_dory.control.obtain_control", obtain)
+    monkeypatch.setattr("open_dory.control.acquire_control_role", obtain)
     client = DoryClient(
         transport="udp", authorize_connect=True, bind_address="192.168.1.20"
     )
