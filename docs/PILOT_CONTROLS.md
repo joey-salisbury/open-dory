@@ -124,11 +124,9 @@ and add only reviewed options. Use `--log-level DEBUG --report <new-file.json>`;
 reports retain effective settings, but logs do not replace labeled physical
 observations. Do not deliberately disconnect control or test loss-stop here.
 
-Track profiles in [#15](https://github.com/joey-salisbury/open-dory/issues/15),
-pitch polarity/range/asymmetry in [#16](https://github.com/joey-salisbury/open-dory/issues/16),
-and physical release/reset in [#17](https://github.com/joey-salisbury/open-dory/issues/17).
-Physical criteria remain outstanding. Level calibration stays a separate
-[#20 investigation](https://github.com/joey-salisbury/open-dory/issues/20), not a
+Physical qualification remains open for movement profiles, pitch
+polarity/range/asymmetry, and physical release/reset behavior.
+Level calibration remains a separate future investigation, not a
 startup operation or established cause of asymmetry. No calibration, mode change
 or autonomous propulsion is introduced.
 
@@ -142,7 +140,6 @@ the SDK maximum 230 and physical polarity/calibration causality qualified.
 Rate 0.8/delta 100 and rate 0.4/delta 200 both command nominal 80 RC/s with different
 endpoints. No calibration or new pitch/OEM protocol operation is introduced.
 
-Connection/recovery remains release-blocking under
-[#54](https://github.com/joey-salisbury/open-dory/issues/54); profile convenience
-does not resolve it. Do not induce armed communications loss or an armed recovery
-handoff during routine hardware acceptance.
+Connection-loss and recovery interoperability remain an unresolved qualification;
+profile convenience does not resolve them. Do not induce armed communications
+loss or an armed recovery handoff during routine hardware acceptance.

@@ -29,8 +29,8 @@ headless Linux systems, install Qt's runtime libraries (for example `libegl1`,
 The core-only SDK install is `python -m pip install open-dory`, and the legacy
 SDL pilot uses `python -m pip install "open-dory[video,piloting]"`.
 See [compatibility and validation](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md)
-for tested configurations. This checkout is a release candidate; if the package
-or command is not available from your package index, use the source install below.
+for tested configurations. If the package or command is not yet available from your package index, use the
+source install below.
 
 ### 2. Connect the vehicle and controller
 

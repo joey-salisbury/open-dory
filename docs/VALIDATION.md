@@ -59,8 +59,8 @@ Normal-operation acceptance does **not** establish the initiating connection-los
 cause, physical recovery interoperability, ownership exclusivity/release,
 physical stopping under communications loss, calibrated movement envelopes,
 pitch polarity/range/reset, armed lighting, or unreported settings/platforms.
-Issue [#54](https://github.com/joey-salisbury/open-dory/issues/54) and the operating
-limitations below remain qualified; this record does not close that issue or
+The recurrent connection-loss and recovery qualification and the operating
+limitations below remain active; this record does not close that qualification or
 authorize induced failures, armed recovery handoffs, calibration, additional
 hardware experiments, release or merge. Earlier offline-only records below
 describe their original validation stages, not the later operator report.
@@ -97,7 +97,8 @@ describe their original validation stages, not the later operator report.
   normal operations, wrong identity/state, missing heartbeat and cancellation.
 - **No physical validation or release approval.** Recovery interoperability,
   ownership semantics, physical stopping and initiating incident cause remain
-  qualified. See [lifecycle/revalidation guidance](PILOT_CONNECTION.md) and #54.
+  qualified. See [lifecycle/revalidation guidance](PILOT_CONNECTION.md) and the
+connection-loss/recovery qualification.
 
 ## December 28 in-session profiles (offline only)
 
@@ -114,7 +115,7 @@ describe their original validation stages, not the later operator report.
 - **No physical profile or pitch acceptance.** Fine Control startup is a proposal;
   pitch delta 100/rate 0.8 and delta 200/rate 0.4 remain separate configurable
   assessments, not physically validated defaults. See [controls](PILOT_CONTROLS.md).
-- Critical connection/recovery release blocker #54 is separate from this feature.
+- The connection/recovery qualification remains separate from this feature.
 
 ## Compatibility
 

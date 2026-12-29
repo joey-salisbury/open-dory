@@ -30,9 +30,7 @@ def test_archive_rejects_private_artifacts(name):
 
 
 def test_wheel_rejects_non_sdk_payload():
-    check_members(
-        ["open_dory/client.py", "open_dory-0.1.0rc1.dist-info/METADATA"], True
-    )
+    check_members(["open_dory/client.py", "open_dory-0.1.0.dist-info/METADATA"], True)
     with pytest.raises(AssertionError):
         check_members(["tools/tool.py"], True)
 

@@ -7,7 +7,7 @@ authors:
   - family-names: Salisbury
     given-names: Joey
     orcid: "https://orcid.org/0000-0002-9448-9024"
-version: 0.1.0rc1
+version: 0.1.0
 license: MIT
 abstract: "OpenDory is an independent, unofficial Python SDK providing supervised manual control, video and telemetry interfaces for CHASING DORY hobbyist and research applications."
 keywords:

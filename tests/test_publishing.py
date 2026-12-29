@@ -20,7 +20,7 @@ def test_normal_install_cli_and_outside_example_propagation(
     (root / "tools/pilot_install_check.py").write_text("# copied checker\n")
     dist = tmp_path / "dist"
     dist.mkdir()
-    wheel = dist / "open_dory-0.1.0rc1-py3-none-any.whl"
+    wheel = dist / "open_dory-0.1.0-py3-none-any.whl"
     wheel.write_bytes(b"mock wheel")
     monkeypatch.setattr(verify_install, "ROOT", root)
     monkeypatch.setattr(verify_install.venv.EnvBuilder, "create", lambda *_: None)

@@ -1,65 +1,74 @@
 # Changelog
 
-## Unreleased — combined acceptance candidate (offline only)
+## 0.1.0 — unreleased (pending publication)
 
-- Integrate connection lifecycle and in-session profiles with the fixed declared
-  runtime ceiling, fresh-session regression coverage and retained mode reporting.
-- Preserve both input mappings and status sets; fit the combined status text in
-  the existing window. Document exact-candidate launch and ordinary hardware
-  acceptance without induced armed loss or recovery handoff. No hardware approval.
+Initial public release candidate preparation for `open-dory` (import namespace
+`open_dory`). The actual release date will be recorded when the release tag and
+package publication are completed.
 
-## Unreleased — connection reliability (release-blocking qualification)
+### Highlights
 
-- Keep Pilot open on unavailable Dory, initial connection/initialization failure
-  and established-session loss; explicit retry/cancel/disarm-only recovery actions.
-- Serialize background attempts/cleanup, revoke failed-session movement, and mark
-  retained imagery stale. Preserve normal readiness, freshness and authority guards.
-- Reevaluate route-derived local IPv4 each attempt with explicit override; report
-  actual native/MAVLink bindings and video wildcard limitation. No OS network changes.
-- Add restricted recovery initialization and one bounded explicit disarm, without
-  motor runtime, RC stream or normal-control permissions. Physical interoperability
-  remains unvalidated; recurrent failure initiating cause remains unresolved (#54).
+- **Desktop Pilot MVP (`opendory-pilot`):** PySide6 graphical reference
+  application (`open-dory[video,piloting,gui]`) with clean disconnected startup,
+  explicit connection modes (Manual Piloting, Observation Only, Restricted
+  Recovery), windowed/fullscreen live video, progressive video display during
+  initialization, collapsible raw/unvalidated telemetry overlay, battery status
+  with provenance tooltips, and expandable Diagnostics drawer.
+  `opendory-pilot-qt` is retained as a compatibility alias and the earlier SDL
+  interface remains available as `opendory-pilot-legacy`
+  (`open-dory[video,piloting]`).
+- **Local photo and video capture (`open_dory.video.capture`):** Qt-independent
+  local PNG snapshot and MP4 recording (`libx264` with `mpeg4` fallback) over
+  decoded live or simulated frames, with non-blocking bounded queuing, monotonic
+  time-base handling (`1/1000`), and `dory_sim_` filename prefixing for
+  simulation. Local capture does not invoke onboard Dory camera or storage
+  commands.
+- **Connection lifecycle and restricted recovery:** Persistent Pilot window on
+  unavailable vehicles, startup/initialization failure, and established-session
+  loss; explicit **Retry Connection (F5)**, **Cancel / Disconnect (F6)**, and
+  **Recovery: connect + disarm (F7)** actions; serialized teardown independent of
+  rendering; route-derived local IPv4 selection (`192.168.1.0/24`) with explicit
+  override and binding diagnostics; and disarm-only `initialize_recovery()` with
+  no movement, pitch, lighting, or normal control authority.
+- **In-session movement profiles:** Fine Control (`120/120/60`) startup default
+  with Y/M switching to Cruise (`400/400/200`) over a fixed runtime ceiling,
+  requiring fresh neutral input before sensitivity increases and preserving
+  retained pitch and lighting. Commissioning (`acceptance`, `precision`),
+  `normal`, `high`, and `custom` profiles remain available.
+- **Core SDK and protocol interfaces:** Memory-default `DoryClient` and explicit
+  UDP sessions, MAVLink parsing/requests, version and indexed parameter reads,
+  bounded rich-telemetry initialization (with optional `skip_if_active=True` warm
+  reconnect optimization), typed provenance-aware telemetry observations,
+  shared retained lighting, explicit arm/disarm, combined proportional
+  surge/heave/yaw control, retained commanded pitch, expiring movement intents,
+  and local authority handoffs.
+- **Diagnostics, examples, and offline verification:** Per-user rotating pilot
+  diagnostics, headless client and memory-only motor API walkthroughs,
+  reproducible synthetic fixtures, cross-platform GitHub Actions verification
+  (Ubuntu CPython 3.12–3.14 and Windows CPython 3.14), wheel/sdist payload
+  checks, and isolated install checks covering core, video/piloting, and GUI
+  extras.
 
-## Unreleased — in-session Pilot sensitivity
+### Known limitations
 
-- Propose Fine Control 120/120/60 as ordinary Pilot startup; Cruise 400/400/200
-  uses existing SDK bounds. Y/M toggles without replacing session or authority;
-  increases wait for fresh movement-stick neutral and preserve pitch/lighting.
-- Retain Acceptance, Precision, Normal, High and custom commissioning ceilings;
-  no silent expansion. Expose active/pending mode and actual scaling in reports.
-- Keep pitch sensitivity/range independent, configurable and physically qualified:
-  delta 100/rate 0.8 and subsequent delta 200/rate 0.4 both command nominal 80 RC/s.
-- Connection/recovery remains a separate Critical release blocker (#54).
-
-## Unreleased
-
-- Pilot: add opt-in Normal (200/200/100) and High (400/400/200) movement profiles,
-  awaiting physical acceptance; Acceptance remains the default and Precision is retained.
-- Explain independent pitch sensitivity/range in CLI help, status and operator
-  guidance; preserve SDK defaults, bounds, encoding and retained-control safeguards.
-- Add offline profile propagation, shaping, pitch rate/saturation/release/reset
-  and wider-profile safeguard regressions. No hardware execution or calibration changes.
-
-- Reference pilot: consistent bounded healthy-session disarm on exit and
-  recoverable exceptions, independent cleanup and distinct failure reporting.
-- Default per-user rotating pilot diagnostics, with override/disable options.
-- Offline shutdown/failure-matrix and sustained simulated-piloting validation.
-- No changes to protocol encoding, session maintenance, HTTP, video reception or
-  heartbeat freshness policies. Physical revalidation remains outstanding.
-
-## 0.1.0rc1 — unreleased
-
-- Installed `opendory-pilot` reference application using the existing video/piloting
-  extras, with the source launcher retained and hardware-first onboarding.
-- Initial OpenDory distribution (`open-dory`) and import namespace (`open_dory`).
-- Memory-default sessions and explicit UDP connectivity.
-- Video reception, raw/typed telemetry, version and indexed parameter reads.
-- Lighting, explicit arm/disarm, combined continuous movement, retained commanded
-  pitch, expiring input and local authority handoffs.
-- Headless client and keyboard/gamepad reference applications.
-- Offline regressions, static checks and package verification.
-- Source installation and device setup guides, input mappings and a memory-only
-  motor API walkthrough.
+- OpenDory is an independent, unofficial SDK; not affiliated with or endorsed by
+  CHASING.
+- Normal-operation Windows hardware acceptance does **not** establish the
+  initiating cause of the December 28 connection-loss incident, physical
+  recovery interoperability, HTTP grant exclusivity or release, or physical
+  stopping under communications loss.
+- Local cancellation, centered commands, protocol disarm ACKs, and application
+  closure do not guarantee physical stopping or zero thrust.
+- Battery, attitude, depth, pressure, and heading readings remain raw and
+  physically unvalidated. Target Pitch is a retained normalized command, not a
+  measured angle; physical polarity, range, asymmetry, and reset remain
+  qualified. Armed/moving LED toggling is not separately established.
+- Video SDP binds to `0.0.0.0` regardless of `--bind-address`; use network
+  isolation and firewall policy for video exposure.
+- Control initialization retains 25 s of unconditional fixed waits (15 s settle
+  + 10 s GCS heartbeat wait) within roughly 28 s total physical initialization.
+- Onboard Dory photo/video/media management, device discovery, mode changes,
+  parameter writes, and autonomous operation are not implemented.
 
 See [compatibility, validation and limitations](docs/VALIDATION.md) for tested
-configurations and the supervised manual-control operating range.
+configurations and qualified hardware acceptance evidence.
