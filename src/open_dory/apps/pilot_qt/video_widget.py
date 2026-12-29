@@ -4,9 +4,26 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+    QTimer,
+    Signal,
+)
+from PySide6.QtGui import (
+    QColor,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QFrame,
     QGraphicsOpacityEffect,
     QGridLayout,
@@ -422,8 +439,9 @@ class TelemetryOverlay(QFrame):
             _set_text(self.hdg_val, f"{view.heading_raw} raw")
         else:
             _set_text(self.hdg_val, absent)
-        if self.layout() is not None:
-            self.layout().activate()
+        lay = self.layout()
+        if lay is not None:
+            lay.activate()
         self.resize(self.sizeHint())
 
 
@@ -801,6 +819,122 @@ class FullscreenStatusPill(QFrame):
         self.adjustSize()
 
 
+class CircleCaptureButton(QAbstractButton):
+    """Circular 50x50 dark translucent button with crisp vector camera icons."""
+
+    def __init__(self, kind: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._kind = kind  # "photo" | "record"
+        self._hovered = False
+        self.setFixedSize(50, 50)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+    def enterEvent(self, event: object) -> None:  # noqa: N802
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)  # type: ignore[arg-type]
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)  # type: ignore[arg-type]
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        enabled = self.isEnabled()
+        pressed = self.isDown()
+        active_rec = self._kind == "record" and self.isChecked()
+
+        if not enabled:
+            bg = QColor(14, 19, 25, 165)
+            border = QColor(65, 78, 92, 110)
+            icon_color = QColor(100, 116, 139, 150)
+        elif active_rec:
+            bg = QColor(127, 29, 29, 232) if not pressed else QColor(99, 23, 23, 240)
+            border = QColor(239, 68, 68, 225)
+            icon_color = QColor(255, 255, 255)
+        elif pressed:
+            bg = QColor(24, 34, 46, 238)
+            border = (
+                QColor(34, 184, 207, 220)
+                if self._kind == "photo"
+                else QColor(239, 68, 68, 215)
+            )
+            icon_color = (
+                QColor(255, 255, 255)
+                if self._kind == "photo"
+                else QColor(248, 113, 113)
+            )
+        elif self._hovered:
+            bg = QColor(28, 39, 52, 228)
+            border = (
+                QColor(34, 184, 207, 205)
+                if self._kind == "photo"
+                else QColor(239, 68, 68, 195)
+            )
+            icon_color = (
+                QColor(255, 255, 255)
+                if self._kind == "photo"
+                else QColor(248, 113, 113)
+            )
+        else:
+            bg = QColor(13, 19, 26, 205)
+            border = QColor(148, 163, 184, 105)
+            icon_color = (
+                QColor(248, 250, 252) if self._kind == "photo" else QColor(239, 68, 68)
+            )
+
+        circle = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, 1.5))
+        painter.drawEllipse(circle)
+
+        cx, cy = self.width() / 2.0, self.height() / 2.0
+        if self._kind == "photo":
+            # White camera body + viewfinder bump + lens circle.
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(icon_color)
+            painter.drawRoundedRect(QRectF(cx - 11.0, cy - 6.0, 22.0, 14.5), 2.8, 2.8)
+            bump = QPolygonF(
+                [
+                    QPointF(cx - 5.2, cy - 5.5),
+                    QPointF(cx - 3.2, cy - 9.0),
+                    QPointF(cx + 3.2, cy - 9.0),
+                    QPointF(cx + 5.2, cy - 5.5),
+                ]
+            )
+            painter.drawPolygon(bump)
+            painter.setBrush(bg)
+            painter.drawEllipse(QPointF(cx, cy + 1.2), 4.8, 4.8)
+            painter.setBrush(icon_color)
+            painter.drawEllipse(QPointF(cx, cy + 1.2), 2.6, 2.6)
+        elif active_rec:
+            # Red stop square inside red-highlighted circle.
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(248, 113, 113))
+            painter.drawRoundedRect(QRectF(cx - 7.5, cy - 7.5, 15.0, 15.0), 2.5, 2.5)
+        else:
+            # Red video camera body + lens cone.
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(icon_color)
+            painter.drawRoundedRect(QRectF(cx - 11.5, cy - 6.5, 16.0, 13.0), 2.6, 2.6)
+            cone = QPolygonF(
+                [
+                    QPointF(cx + 4.8, cy - 2.6),
+                    QPointF(cx + 11.5, cy - 6.2),
+                    QPointF(cx + 11.5, cy + 6.2),
+                    QPointF(cx + 4.8, cy + 2.6),
+                ]
+            )
+            painter.drawPolygon(cone)
+        painter.end()
+
+
 class VideoViewport(QWidget):
     """Composite container hosting VideoCanvas plus positioned HUD overlays."""
 
@@ -873,14 +1007,11 @@ class VideoViewport(QWidget):
         self.fullscreen_btn.setToolTip("Toggle fullscreen (F11)")
         self.fullscreen_btn.clicked.connect(self.toggle_fullscreen.emit)
 
-        # Local photo & video capture buttons along the right edge.
-        self.photo_btn = QPushButton("Photo", self)
-        self.photo_btn.setObjectName("CaptureButton")
-        self.photo_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        # Circular icon capture buttons along the right edge.
+        self.photo_btn = CircleCaptureButton("photo", self)
         self.photo_btn.setEnabled(False)
-        self.photo_btn.setToolTip(
-            "Save latest fresh decoded frame as PNG (no overlays)"
-        )
+        self.photo_btn.setAccessibleName("Take photo")
+        self.photo_btn.setToolTip("Take Photo (PNG, no overlays)")
         self.photo_btn.clicked.connect(self.photo_requested.emit)
         self._photo_effect = QGraphicsOpacityEffect(self.photo_btn)
         self._photo_effect.setOpacity(1.0)
@@ -888,12 +1019,11 @@ class VideoViewport(QWidget):
         self._photo_fade = QPropertyAnimation(self._photo_effect, b"opacity", self)
         self._photo_fade.setDuration(400)
 
-        self.record_btn = QPushButton("● Rec", self)
-        self.record_btn.setObjectName("RecordButton")
+        self.record_btn = CircleCaptureButton("record", self)
         self.record_btn.setCheckable(True)
-        self.record_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.record_btn.setEnabled(False)
-        self.record_btn.setToolTip("Start or stop local MP4 recording (no overlays)")
+        self.record_btn.setAccessibleName("Start recording")
+        self.record_btn.setToolTip("Start Recording (MP4, no overlays)")
         self.record_btn.clicked.connect(self.record_toggled.emit)
         self._record_effect = QGraphicsOpacityEffect(self.record_btn)
         self._record_effect.setOpacity(1.0)
@@ -1034,7 +1164,15 @@ class VideoViewport(QWidget):
         self.photo_btn.setEnabled(can_capture)
         self.record_btn.setEnabled(can_capture or view.recording_active)
         self.record_btn.setChecked(view.recording_active)
-        _set_btn_text(self.record_btn, "■ Stop" if view.recording_active else "● Rec")
+        self.record_btn.setAccessibleName(
+            "Stop recording" if view.recording_active else "Start recording"
+        )
+        self.record_btn.setToolTip(
+            "Stop Recording (MP4)"
+            if view.recording_active
+            else "Start Recording (MP4, no overlays)"
+        )
+        self.record_btn.update()
         self.rec_badge.setVisible(view.recording_active)
         if view.recording_active:
             total = int(max(0.0, view.recording_elapsed))
@@ -1092,18 +1230,17 @@ class VideoViewport(QWidget):
         self.overlay.setVisible(self._session_active and self._overlay_enabled)
         self.overlay.move(14, top_offset)
 
-        # Compact capture controls stacked along the right edge.
+        # Circular icon capture controls stacked vertically at right-center.
         self.photo_btn.setVisible(self._session_active)
         self.record_btn.setVisible(self._session_active)
         if self._session_active:
-            self.photo_btn.adjustSize()
-            self.record_btn.adjustSize()
-            btn_w = max(self.photo_btn.width(), self.record_btn.width(), 74)
-            self.photo_btn.setFixedWidth(btn_w)
-            self.record_btn.setFixedWidth(btn_w)
-            mid_y = max(top_offset + 44, (h - (self.photo_btn.height() * 2 + 8)) // 2)
-            self.photo_btn.move(w - 14 - btn_w, mid_y)
-            self.record_btn.move(w - 14 - btn_w, mid_y + self.photo_btn.height() + 8)
+            btn_size = self.photo_btn.width()
+            spacing = 12
+            total_h = btn_size * 2 + spacing
+            mid_y = max(top_offset + 44, (h - total_h) // 2)
+            x = w - 16 - btn_size
+            self.photo_btn.move(x, mid_y)
+            self.record_btn.move(x, mid_y + btn_size + spacing)
 
         # Persistent REC badge sits below the overlay (or at top-left when hidden).
         if self.rec_badge.isVisible():

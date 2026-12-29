@@ -1386,15 +1386,19 @@ def test_ui_local_photo_and_video_capture_lifecycle(tmp_path):
         assert window.viewport.photo_btn.isEnabled()
         assert window.viewport.record_btn.isEnabled()
 
-        # Take photo via real button click.
+        # Take photo via real circular button click; toast must be concise (no path).
+        assert window.viewport.photo_btn.width() == 50
+        assert window.viewport.photo_btn.accessibleName() == "Take photo"
         _human_click(app, window.viewport.photo_btn, hold_seconds=0.05)
-        _wait_until(app, lambda: any("Saved simulated photo" in m for m, _ in feedback))
+        _wait_until(app, lambda: any(m == "Simulated photo saved" for m, _ in feedback))
         photos = list(capture_dir.glob("dory_sim_photo_*.png"))
         assert len(photos) == 1
 
-        # Start recording via real button click, let frames arrive, verify REC badge.
+        # Start recording via real circular button click, let frames arrive, verify REC badge.
+        assert window.viewport.record_btn.accessibleName() == "Start recording"
         _human_click(app, window.viewport.record_btn, hold_seconds=0.05)
         _wait_until(app, lambda: coord.current_view.recording_active)
+        assert window.viewport.record_btn.accessibleName() == "Stop recording"
         assert not window.viewport.rec_badge.isHidden()
         assert "REC" in window.viewport.rec_label.text()
         time.sleep(0.35)
@@ -1411,6 +1415,18 @@ def test_ui_local_photo_and_video_capture_lifecycle(tmp_path):
         assert len(videos) == 1
         assert videos[0].stat().st_size > 0
         assert window.viewport.rec_badge.isHidden()
+        assert window.footer.capture_error_btn.isHidden()
+
+        # Persistent capture error badge stays visible & opens Diagnostics when errored.
+        coord._last_capture_error = "Invalid argument returned 22"
+        coord._last_capture_summary = "Recording failed (5 frames written)"
+        coord._emit_view_state()
+        app.processEvents()
+        assert not window.footer.capture_error_btn.isHidden()
+        window.footer.capture_error_btn.click()
+        app.processEvents()
+        assert window.diagnostics.isVisible()
+        assert "Invalid argument returned 22" in window.diagnostics.text.toPlainText()
     finally:
         window.close()
         coord.close()

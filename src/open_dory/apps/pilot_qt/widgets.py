@@ -272,11 +272,24 @@ class FooterBar(QFrame):
         self.recovery_btn.clicked.connect(self.recovery_requested.emit)
         layout.addWidget(self.recovery_btn)
 
+        self.capture_error_btn = QPushButton("▲ Capture error")
+        self.capture_error_btn.setObjectName("GhostButton")
+        self.capture_error_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.capture_error_btn.setStyleSheet(
+            "color: #FCA5A5; font-size: 12px; font-weight: 600;"
+        )
+        self.capture_error_btn.setToolTip(
+            "Recent local photo/video capture error — click to open Diagnostics."
+        )
+        self.capture_error_btn.hide()
+        layout.addWidget(self.capture_error_btn)
+
         self.diag_btn = QPushButton("Diagnostics ▸")
         self.diag_btn.setObjectName("GhostButton")
         self.diag_btn.setCheckable(True)
         self.diag_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.diag_btn.toggled.connect(self._on_diag_toggled)
+        self.capture_error_btn.clicked.connect(lambda: self.diag_btn.setChecked(True))
         layout.addWidget(self.diag_btn)
 
     def _on_diag_toggled(self, checked: bool) -> None:
@@ -308,6 +321,7 @@ class FooterBar(QFrame):
             else "Disconnect (F6)"
         )
         self.recovery_btn.setEnabled(view.can_recover)
+        self.capture_error_btn.setVisible(bool(view.recording_error))
 
 
 class DiagnosticsDrawer(QFrame):
@@ -373,13 +387,19 @@ class DiagnosticsDrawer(QFrame):
             f"shutdown={view.shutdown_outcome or 'n/a'}  recovery={view.recovery_outcome or 'n/a'}  "
             f"log={view.log_file or 'console only'}",
         ]
-        if view.recording_active or view.recording_error:
+        if (
+            view.recording_active
+            or view.recording_error
+            or view.last_capture_summary
+            or view.last_capture_path
+        ):
             lines.append(
-                f"recording active={view.recording_active} "
+                f"capture active={view.recording_active} "
                 f"elapsed={view.recording_elapsed:.1f}s "
                 f"dropped={view.recording_dropped} "
+                f"summary={view.last_capture_summary or 'n/a'} "
                 f"error={view.recording_error or 'none'} "
-                f"path={view.recording_path or 'n/a'}"
+                f"path={view.last_capture_path or view.recording_path or 'n/a'}"
             )
         if view.cleanup_errors:
             lines.append(f"cleanup_errors={list(view.cleanup_errors)}")
