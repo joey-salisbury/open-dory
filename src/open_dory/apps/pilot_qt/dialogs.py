@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -29,6 +32,7 @@ from PySide6.QtWidgets import (
 import open_dory
 from open_dory.apps.pilot_qt.controller import ConnectionMode
 from open_dory.apps.pilot_qt.settings import PilotPreferences
+from open_dory.video.capture import default_capture_dir
 
 _MAPPINGS = (
     ("Surge positive / negative", "Left stick up / down", "W / S"),
@@ -341,6 +345,33 @@ class SettingsDialog(QDialog):
         disp_layout.addStretch(1)
         tabs.addTab(disp_tab, "Display")
 
+        # Capture tab (local PNG snapshots and MP4 recordings)
+        cap_tab = QWidget()
+        cap_form = QFormLayout(cap_tab)
+        dir_row = QHBoxLayout()
+        default_dir = str(default_capture_dir())
+        self.capture_dir_edit = QLineEdit(prefs.capture_directory or default_dir)
+        self.capture_dir_edit.setPlaceholderText(default_dir)
+        dir_row.addWidget(self.capture_dir_edit, stretch=1)
+        browse_btn = QPushButton("Browse…")
+        browse_btn.clicked.connect(self._browse_capture_dir)
+        dir_row.addWidget(browse_btn)
+        cap_form.addRow("Output folder:", dir_row)
+
+        open_btn = QPushButton("Open Capture Folder")
+        open_btn.clicked.connect(self._open_capture_dir)
+        cap_form.addRow("", open_btn)
+
+        cap_note = QLabel(
+            "Saves native-resolution local PNG photos and MP4 videos without "
+            "overlays or onboard vehicle commands. Simulation media files use a "
+            "dory_sim_ prefix. Active recording state is never persisted."
+        )
+        cap_note.setObjectName("SmallLabel")
+        cap_note.setWordWrap(True)
+        cap_form.addRow(cap_note)
+        tabs.addTab(cap_tab, "Capture")
+
         # About tab (includes LGPLv3 notice for PySide6/Qt)
         about_tab = QWidget()
         about_layout = QVBoxLayout(about_tab)
@@ -399,8 +430,26 @@ class SettingsDialog(QDialog):
         self.overlay_check.setChecked(defaults.show_telemetry_overlay)
         self.unvalidated_check.setChecked(defaults.show_unvalidated_telemetry)
         self.diag_check.setChecked(defaults.diagnostics_expanded)
+        self.capture_dir_edit.setText(str(default_capture_dir()))
+
+    def _browse_capture_dir(self) -> None:
+        current = self.capture_dir_edit.text().strip() or str(default_capture_dir())
+        selected = QFileDialog.getExistingDirectory(
+            self, "Choose Capture Folder", current
+        )
+        if selected:
+            self.capture_dir_edit.setText(selected)
+
+    def _open_capture_dir(self) -> None:
+        target = Path(
+            self.capture_dir_edit.text().strip() or str(default_capture_dir())
+        ).expanduser()
+        target.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
 
     def _save_and_accept(self) -> None:
+        raw_dir = self.capture_dir_edit.text().strip()
+        default_str = str(default_capture_dir())
         self._result_prefs = PilotPreferences(
             default_bind_address=self.bind_edit.text().strip() or "auto",
             enhanced_telemetry=self.telemetry_check.isChecked(),
@@ -410,6 +459,7 @@ class SettingsDialog(QDialog):
             show_telemetry_overlay=self.overlay_check.isChecked(),
             show_unvalidated_telemetry=self.unvalidated_check.isChecked(),
             diagnostics_expanded=self.diag_check.isChecked(),
+            capture_directory="" if raw_dir == default_str else raw_dir,
             window_geometry=self._result_prefs.window_geometry,
         )
         self.accept()

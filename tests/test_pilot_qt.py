@@ -1338,3 +1338,79 @@ def test_coordinator_reports_active_status_when_streams_already_running(tmp_path
         assert view.battery_remaining == 80
     finally:
         coord.close()
+
+
+def test_ui_local_photo_and_video_capture_lifecycle(tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.dialogs import SettingsDialog
+    from open_dory.apps.pilot_qt.settings import PilotPreferences, PreferencesStore
+
+    capture_dir = tmp_path / "captures"
+    ini = tmp_path / "cap.ini"
+    store = PreferencesStore(QSettings(str(ini), QSettings.Format.IniFormat))
+    store.save(PilotPreferences(capture_directory=str(capture_dir)))
+    assert store.load().capture_directory == str(capture_dir)
+    assert "recording" not in ini.read_text(encoding="utf-8").lower()
+
+    # Settings dialog exposes Capture tab cleanly.
+    sdlg = SettingsDialog(store.load(), [])
+    tab_names = (
+        [sdlg.tabs.tabText(i) for i in range(sdlg.tabs.count())]
+        if hasattr(sdlg, "tabs")
+        else []
+    )
+    del tab_names
+    assert sdlg.capture_dir_edit.text() == str(capture_dir)
+    sdlg.close()
+
+    coord = SessionCoordinator(preferences=store)
+    window = qt_app.create_main_window(coord, preferences_store=store)
+    feedback = []
+    coord.capture_feedback.connect(lambda msg, err: feedback.append((msg, err)))
+    try:
+        window.show()
+        app.processEvents()
+        # Capture disabled while disconnected.
+        assert not window.viewport.photo_btn.isEnabled()
+        assert not window.viewport.record_btn.isEnabled()
+
+        assert coord.start_session("simulation")
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Ready/disarmed"
+            and coord.current_view.capture_available,
+        )
+        assert window.viewport.photo_btn.isEnabled()
+        assert window.viewport.record_btn.isEnabled()
+
+        # Take photo via real button click.
+        _human_click(app, window.viewport.photo_btn, hold_seconds=0.05)
+        _wait_until(app, lambda: any("Saved simulated photo" in m for m, _ in feedback))
+        photos = list(capture_dir.glob("dory_sim_photo_*.png"))
+        assert len(photos) == 1
+
+        # Start recording via real button click, let frames arrive, verify REC badge.
+        _human_click(app, window.viewport.record_btn, hold_seconds=0.05)
+        _wait_until(app, lambda: coord.current_view.recording_active)
+        assert not window.viewport.rec_badge.isHidden()
+        assert "REC" in window.viewport.rec_label.text()
+        time.sleep(0.35)
+        app.processEvents()
+
+        # Disconnect must finalize the active recording cleanly.
+        coord.cancel_or_disconnect()
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Not connected"
+            and not coord.current_view.recording_active,
+        )
+        videos = list(capture_dir.glob("dory_sim_video_*.mp4"))
+        assert len(videos) == 1
+        assert videos[0].stat().st_size > 0
+        assert window.viewport.rec_badge.isHidden()
+    finally:
+        window.close()
+        coord.close()

@@ -22,6 +22,7 @@ class PilotPreferences:
     show_telemetry_overlay: bool = True
     show_unvalidated_telemetry: bool = False
     diagnostics_expanded: bool = False
+    capture_directory: str = ""
     window_geometry: Optional[bytes] = None
 
 
@@ -53,6 +54,7 @@ class PreferencesStore:
         "display/show_telemetry_overlay",
         "display/show_unvalidated_telemetry",
         "display/diagnostics_expanded",
+        "capture/directory",
         "window/geometry",
     )
 
@@ -105,6 +107,9 @@ class PreferencesStore:
             diagnostics_expanded=_to_bool(
                 self._settings.value("display/diagnostics_expanded", False), False
             ),
+            capture_directory=str(
+                self._settings.value("capture/directory", "") or ""
+            ).strip(),
             window_geometry=geometry,
         )
 
@@ -139,6 +144,7 @@ class PreferencesStore:
         self._settings.setValue(
             "display/diagnostics_expanded", bool(prefs.diagnostics_expanded)
         )
+        self._settings.setValue("capture/directory", prefs.capture_directory.strip())
         if prefs.window_geometry:
             self._settings.setValue(
                 "window/geometry", QByteArray(prefs.window_geometry)

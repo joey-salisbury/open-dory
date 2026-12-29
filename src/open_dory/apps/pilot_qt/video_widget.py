@@ -422,7 +422,9 @@ class TelemetryOverlay(QFrame):
             _set_text(self.hdg_val, f"{view.heading_raw} raw")
         else:
             _set_text(self.hdg_val, absent)
-        self.adjustSize()
+        if self.layout() is not None:
+            self.layout().activate()
+        self.resize(self.sizeHint())
 
 
 class StateCard(QFrame):
@@ -809,6 +811,8 @@ class VideoViewport(QWidget):
     cancel_requested = Signal()
     recovery_requested = Signal()
     overlay_toggled = Signal(bool)
+    photo_requested = Signal()
+    record_toggled = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -869,13 +873,68 @@ class VideoViewport(QWidget):
         self.fullscreen_btn.setToolTip("Toggle fullscreen (F11)")
         self.fullscreen_btn.clicked.connect(self.toggle_fullscreen.emit)
 
+        # Local photo & video capture buttons along the right edge.
+        self.photo_btn = QPushButton("Photo", self)
+        self.photo_btn.setObjectName("CaptureButton")
+        self.photo_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.photo_btn.setEnabled(False)
+        self.photo_btn.setToolTip(
+            "Save latest fresh decoded frame as PNG (no overlays)"
+        )
+        self.photo_btn.clicked.connect(self.photo_requested.emit)
+        self._photo_effect = QGraphicsOpacityEffect(self.photo_btn)
+        self._photo_effect.setOpacity(1.0)
+        self.photo_btn.setGraphicsEffect(self._photo_effect)
+        self._photo_fade = QPropertyAnimation(self._photo_effect, b"opacity", self)
+        self._photo_fade.setDuration(400)
+
+        self.record_btn = QPushButton("● Rec", self)
+        self.record_btn.setObjectName("RecordButton")
+        self.record_btn.setCheckable(True)
+        self.record_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.record_btn.setEnabled(False)
+        self.record_btn.setToolTip("Start or stop local MP4 recording (no overlays)")
+        self.record_btn.clicked.connect(self.record_toggled.emit)
+        self._record_effect = QGraphicsOpacityEffect(self.record_btn)
+        self._record_effect.setOpacity(1.0)
+        self.record_btn.setGraphicsEffect(self._record_effect)
+        self._record_fade = QPropertyAnimation(self._record_effect, b"opacity", self)
+        self._record_fade.setDuration(400)
+
+        # Persistent REC badge (never fades while recording is active).
+        self.rec_badge = QFrame(self)
+        self.rec_badge.setObjectName("RecBadge")
+        rec_layout = QHBoxLayout(self.rec_badge)
+        rec_layout.setContentsMargins(10, 3, 10, 3)
+        self.rec_label = QLabel("● REC 00:00")
+        self.rec_label.setStyleSheet(
+            "color: #FFFFFF; font-size: 12px; font-weight: 700; "
+            'font-family: "Cascadia Mono", "Consolas", monospace;'
+        )
+        rec_layout.addWidget(self.rec_label)
+        self.rec_badge.hide()
+
         self.setMouseTracking(True)
         self.canvas.setMouseTracking(True)
         self.setMinimumSize(640, 360)
 
+    def show_feedback(self, message: str, is_error: bool = False) -> None:
+        """Show transient capture feedback in both windowed and fullscreen modes."""
+        color = "#FCA5A5" if is_error else "#E8EEF4"
+        self.toast.label.setStyleSheet(
+            f"color: {color}; font-size: 12px; font-weight: 600; padding: 4px 12px;"
+        )
+        self.toast.show_message(message)
+        self._reposition()
+
     def _wake_controls(self) -> None:
-        self._overlay_btn_fade.stop()
-        self._overlay_btn_effect.setOpacity(1.0)
+        for anim, effect in (
+            (self._overlay_btn_fade, self._overlay_btn_effect),
+            (self._photo_fade, self._photo_effect),
+            (self._record_fade, self._record_effect),
+        ):
+            anim.stop()
+            effect.setOpacity(1.0)
         if self._fullscreen:
             self._idle_timer.start()
         else:
@@ -884,10 +943,15 @@ class VideoViewport(QWidget):
     def _fade_idle_controls(self) -> None:
         if not self._fullscreen:
             return
-        self._overlay_btn_fade.stop()
-        self._overlay_btn_fade.setStartValue(self._overlay_btn_effect.opacity())
-        self._overlay_btn_fade.setEndValue(0.22)
-        self._overlay_btn_fade.start()
+        for anim, effect in (
+            (self._overlay_btn_fade, self._overlay_btn_effect),
+            (self._photo_fade, self._photo_effect),
+            (self._record_fade, self._record_effect),
+        ):
+            anim.stop()
+            anim.setStartValue(effect.opacity())
+            anim.setEndValue(0.22)
+            anim.start()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         self._wake_controls()
@@ -965,6 +1029,20 @@ class VideoViewport(QWidget):
 
         self.canvas.set_dimmed(show_stale or show_card)
 
+        # Capture button availability & persistent REC indicator.
+        can_capture = self._session_active and view.capture_available
+        self.photo_btn.setEnabled(can_capture)
+        self.record_btn.setEnabled(can_capture or view.recording_active)
+        self.record_btn.setChecked(view.recording_active)
+        _set_btn_text(self.record_btn, "■ Stop" if view.recording_active else "● Rec")
+        self.rec_badge.setVisible(view.recording_active)
+        if view.recording_active:
+            total = int(max(0.0, view.recording_elapsed))
+            mins, secs = divmod(total, 60)
+            drop_txt = f" ({view.recording_dropped}d)" if view.recording_dropped else ""
+            _set_text(self.rec_label, f"● REC {mins:02d}:{secs:02d}{drop_txt}")
+            self.rec_badge.adjustSize()
+
         # Transient fullscreen hints for mode/pending/lighting changes.
         if self._fullscreen and live_session and view.controls_enabled:
             if self._prev_pending != view.pending_mode and view.pending_mode:
@@ -1013,6 +1091,29 @@ class VideoViewport(QWidget):
 
         self.overlay.setVisible(self._session_active and self._overlay_enabled)
         self.overlay.move(14, top_offset)
+
+        # Compact capture controls stacked along the right edge.
+        self.photo_btn.setVisible(self._session_active)
+        self.record_btn.setVisible(self._session_active)
+        if self._session_active:
+            self.photo_btn.adjustSize()
+            self.record_btn.adjustSize()
+            btn_w = max(self.photo_btn.width(), self.record_btn.width(), 74)
+            self.photo_btn.setFixedWidth(btn_w)
+            self.record_btn.setFixedWidth(btn_w)
+            mid_y = max(top_offset + 44, (h - (self.photo_btn.height() * 2 + 8)) // 2)
+            self.photo_btn.move(w - 14 - btn_w, mid_y)
+            self.record_btn.move(w - 14 - btn_w, mid_y + self.photo_btn.height() + 8)
+
+        # Persistent REC badge sits below the overlay (or at top-left when hidden).
+        if self.rec_badge.isVisible():
+            self.rec_badge.adjustSize()
+            rec_y = (
+                top_offset + self.overlay.height() + 8
+                if self.overlay.isVisible()
+                else top_offset
+            )
+            self.rec_badge.move(14, rec_y)
 
         banner_y = top_offset
         if self.prep_banner.isVisible():

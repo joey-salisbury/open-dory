@@ -77,6 +77,58 @@ QFrame#PreparationBanner {{
     border-radius: 10px;
 }}
 
+QFrame#RecBadge {{
+    background-color: rgba(153, 27, 27, 232);
+    border: 1px solid {STATUS_DANGER};
+    border-radius: 11px;
+}}
+
+QPushButton#RecordButton {{
+    background-color: rgba(18, 24, 32, 220);
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 6px;
+    color: {TEXT_PRIMARY};
+    padding: 6px 10px;
+    font-weight: 600;
+}}
+
+QPushButton#RecordButton:hover:!disabled {{
+    background-color: {BG_HOVER};
+    border-color: rgba(239, 68, 68, 0.7);
+}}
+
+QPushButton#RecordButton:checked {{
+    background-color: {STATUS_DANGER_DARK};
+    border-color: {STATUS_DANGER};
+    color: #FFFFFF;
+}}
+
+QPushButton#RecordButton:disabled {{
+    background-color: #11161C;
+    border-color: #1E2732;
+    color: #526070;
+}}
+
+QPushButton#CaptureButton {{
+    background-color: rgba(18, 24, 32, 220);
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 6px;
+    color: {TEXT_PRIMARY};
+    padding: 6px 10px;
+    font-weight: 500;
+}}
+
+QPushButton#CaptureButton:hover:!disabled {{
+    background-color: {BG_HOVER};
+    border-color: {ACCENT_CYAN};
+}}
+
+QPushButton#CaptureButton:disabled {{
+    background-color: #11161C;
+    border-color: #1E2732;
+    color: #526070;
+}}
+
 QFrame#StateCard {{
     background-color: rgba(18, 24, 32, 232);
     border: 1px solid {BORDER_STRONG};

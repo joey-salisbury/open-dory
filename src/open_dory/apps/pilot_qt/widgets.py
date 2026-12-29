@@ -373,6 +373,14 @@ class DiagnosticsDrawer(QFrame):
             f"shutdown={view.shutdown_outcome or 'n/a'}  recovery={view.recovery_outcome or 'n/a'}  "
             f"log={view.log_file or 'console only'}",
         ]
+        if view.recording_active or view.recording_error:
+            lines.append(
+                f"recording active={view.recording_active} "
+                f"elapsed={view.recording_elapsed:.1f}s "
+                f"dropped={view.recording_dropped} "
+                f"error={view.recording_error or 'none'} "
+                f"path={view.recording_path or 'n/a'}"
+            )
         if view.cleanup_errors:
             lines.append(f"cleanup_errors={list(view.cleanup_errors)}")
         self.text.setPlainText("\n".join(lines))

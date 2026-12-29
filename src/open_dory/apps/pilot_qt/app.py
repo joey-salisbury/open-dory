@@ -109,6 +109,8 @@ def create_main_window(coordinator: Any, *, preferences_store: Any) -> Any:
             )
             self.viewport.recovery_requested.connect(self.coordinator.start_recovery)
             self.viewport.overlay_toggled.connect(self._on_overlay_toggled)
+            self.viewport.photo_requested.connect(self.coordinator.capture_photo)
+            self.viewport.record_toggled.connect(self.coordinator.toggle_recording)
 
             self.control_dock.mode_selected.connect(self.coordinator.set_mode)
             self.control_dock.lights_toggled.connect(self.coordinator.toggle_led)
@@ -126,6 +128,7 @@ def create_main_window(coordinator: Any, *, preferences_store: Any) -> Any:
 
             self.coordinator.state_changed.connect(self._on_state_changed)
             self.coordinator.frame_ready.connect(self.viewport.set_frame)
+            self.coordinator.capture_feedback.connect(self.viewport.show_feedback)
 
             self._on_state_changed(self.coordinator.current_view)
 

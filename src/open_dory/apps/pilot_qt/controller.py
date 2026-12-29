@@ -8,7 +8,8 @@ import queue
 import threading
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal, Optional
+from pathlib import Path
+from typing import Any, Callable, Literal, Optional
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -39,6 +40,11 @@ from open_dory.motors import (
     MovementIntent,
     PitchUpdate,
 )
+from open_dory.video.capture import (
+    VideoRecorder,
+    default_capture_dir,
+    save_snapshot_png,
+)
 
 ConnectionMode = Literal["simulation", "udp_manual", "udp_observe", "udp_recovery"]
 
@@ -52,6 +58,9 @@ class QtVideoPreparation:
         self.client = client
         self.frames: queue.Queue[QImage] = queue.Queue(maxsize=1)
         self.stop = threading.Event()
+        self._frame_lock = threading.Lock()
+        self._latest_raw: Any = None
+        self._recorder: Optional[VideoRecorder] = None
         self.thread = threading.Thread(
             target=self._run, name="pilot_qt.video", daemon=True
         )
@@ -59,6 +68,16 @@ class QtVideoPreparation:
         self.last_frame_at: Optional[float] = None
         self.max_prepare_seconds = 0.0
         self.thread.start()
+
+    def set_recorder(self, recorder: Optional[VideoRecorder]) -> None:
+        """Attach or detach a non-blocking local MP4 recorder."""
+        with self._frame_lock:
+            self._recorder = recorder
+
+    def latest_raw(self) -> Any:
+        """Return the most recent decoded BGR24 VideoFrame, or None."""
+        with self._frame_lock:
+            return self._latest_raw
 
     def _run(self) -> None:
         try:
@@ -69,6 +88,11 @@ class QtVideoPreparation:
                 frame = self.client.video.read(timeout=0.05)
                 if frame is None:
                     continue
+                with self._frame_lock:
+                    self._latest_raw = frame
+                    recorder = self._recorder
+                if recorder is not None:
+                    recorder.submit(frame)
                 at = time.monotonic()
                 array = np.ascontiguousarray(frame.image)
                 if array.ndim != 3 or array.shape[2] != 3:
@@ -190,6 +214,12 @@ class PilotViewState:
     launch_profile: str = "fine"
     busy: bool = False
     unconfirmed_disarm: bool = False
+    capture_available: bool = False
+    recording_active: bool = False
+    recording_elapsed: float = 0.0
+    recording_dropped: int = 0
+    recording_error: str = ""
+    recording_path: str = ""
 
 
 def make_profile(
@@ -362,6 +392,7 @@ class SessionCoordinator(QObject):
 
     state_changed = Signal(object)  # PilotViewState
     frame_ready = Signal(object)  # QImage
+    capture_feedback = Signal(str, bool)  # (message, is_error)
 
     def __init__(
         self,
@@ -419,6 +450,10 @@ class SessionCoordinator(QObject):
         self._last_gamepad_poll: Optional[GamepadPoll] = None
         self._last_view = PilotViewState(log_file=self._log_file)
         self._started_at = time.monotonic()
+        self._recorder: Optional[VideoRecorder] = None
+        self._recorder_video: Any = None
+        self._last_capture_error: str = ""
+        self._snapshot_thread: Optional[threading.Thread] = None
 
         if self._input_source == "gamepad":
             self._open_gamepad(self._controller_index)
@@ -636,8 +671,133 @@ class SessionCoordinator(QObject):
             )
         return self.start_session(self._last_mode, bind_address=self._last_bind_address)
 
+    def capture_directory(self) -> Path:
+        """Resolved local capture output directory (never inside repo by default)."""
+        configured = self.prefs.capture_directory.strip()
+        return Path(configured).expanduser() if configured else default_capture_dir()
+
+    def _is_video_fresh(self) -> bool:
+        conn = self._connection
+        if conn is None or conn.video is None:
+            return False
+        last_at = getattr(conn.video, "last_frame_at", None)
+        if last_at is None:
+            return False
+        return 0.0 <= time.monotonic() - float(last_at) <= VIDEO_STALE_SECONDS
+
+    def capture_photo(self) -> bool:
+        """Save the latest fresh decoded frame as a native-res PNG off the GUI thread."""
+        conn = self._connection
+        video = None if conn is None else conn.video
+        if video is None or not self._is_video_fresh():
+            self.capture_feedback.emit("No fresh video frame available.", True)
+            return False
+        getter: Optional[Callable[[], Any]] = getattr(video, "latest_raw", None)
+        frame = getter() if getter is not None else None
+        if frame is None:
+            self.capture_feedback.emit("No fresh video frame available.", True)
+            return False
+        simulated = self._active_mode == "simulation"
+        target_dir = self.capture_directory()
+
+        def worker() -> None:
+            try:
+                path = save_snapshot_png(frame, target_dir, simulated=simulated)
+                label = "simulated photo" if simulated else "photo"
+                self.capture_feedback.emit(f"Saved {label}: {path.name}", False)
+            except Exception as exc:
+                logging.warning("photo capture failed: %s", exc)
+                self.capture_feedback.emit(f"Photo failed: {exc}", True)
+
+        thread = threading.Thread(target=worker, name="pilot_qt.photo", daemon=True)
+        self._snapshot_thread = thread
+        thread.start()
+        return True
+
+    def start_recording(self) -> bool:
+        """Start local MP4 recording without adding control authority or sockets."""
+        if self._recorder is not None and self._recorder.status.active:
+            return True
+        conn = self._connection
+        video = None if conn is None else conn.video
+        if video is None or not self._is_video_fresh():
+            self.capture_feedback.emit("No fresh video frame to record.", True)
+            return False
+        simulated = self._active_mode == "simulation"
+        recorder = VideoRecorder(self.capture_directory(), simulated=simulated)
+        try:
+            recorder.start()
+        except Exception as exc:
+            logging.warning("video recording failed to start: %s", exc)
+            self._last_capture_error = str(exc)
+            self.capture_feedback.emit(f"Recording failed: {exc}", True)
+            self._emit_view_state()
+            return False
+        self._recorder = recorder
+        self._recorder_video = video
+        self._last_capture_error = ""
+        setter = getattr(video, "set_recorder", None)
+        if setter is not None:
+            setter(recorder)
+        label = "simulated video" if simulated else "video"
+        self.capture_feedback.emit(f"Recording {label}…", False)
+        self._emit_view_state()
+        return True
+
+    def stop_recording(self, *, quiet: bool = False) -> None:
+        """Stop and finalize the active local MP4 recording."""
+        recorder = self._recorder
+        if recorder is None:
+            return
+        video = self._recorder_video
+        if video is not None:
+            setter = getattr(video, "set_recorder", None)
+            if setter is not None:
+                setter(None)
+        self._recorder = None
+        self._recorder_video = None
+        status = recorder.stop()
+        if status.error:
+            self._last_capture_error = status.error
+            if not quiet:
+                self.capture_feedback.emit(f"Recording error: {status.error}", True)
+        elif not quiet and status.path is not None and status.frames_written > 0:
+            dropped = (
+                f", {status.frames_dropped} dropped" if status.frames_dropped else ""
+            )
+            prefix = "Saved simulated video" if status.simulated else "Saved video"
+            self.capture_feedback.emit(
+                f"{prefix}: {status.path.name} ({status.elapsed_seconds:.1f}s{dropped})",
+                False,
+            )
+        elif not quiet:
+            self.capture_feedback.emit("Recording stopped (no frames captured).", True)
+        self._emit_view_state()
+
+    def toggle_recording(self) -> None:
+        """Toggle local MP4 recording state."""
+        if self._recorder is not None and self._recorder.status.active:
+            self.stop_recording()
+        else:
+            self.start_recording()
+
+    def _recording_snapshot(self) -> tuple[bool, float, int, str, str]:
+        rec = self._recorder
+        if rec is None:
+            return False, 0.0, 0, self._last_capture_error, ""
+        st = rec.status
+        return (
+            st.active,
+            st.elapsed_seconds,
+            st.frames_dropped,
+            st.error or self._last_capture_error,
+            "" if st.path is None else str(st.path),
+        )
+
     def cancel_or_disconnect(self) -> None:
         """Cancel an in-flight attempt or disconnect (bounded disarm when healthy)."""
+        if self._recorder is not None:
+            self.stop_recording(quiet=False)
         if self._connection is not None:
             self._connection.cancel()
         self._logic = None
@@ -845,6 +1005,15 @@ class SessionCoordinator(QObject):
             if latest is not None:
                 self.frame_ready.emit(latest)
 
+        # Finalize any active local recording if the session dropped or failed.
+        if self._recorder is not None and (
+            conn.state in ("Connection lost", "Connection failed", "Not connected")
+            or (video is not None and video is not self._recorder_video)
+        ):
+            self.stop_recording(quiet=False)
+        elif self._recorder is not None and not self._recorder.status.active:
+            self.stop_recording(quiet=False)
+
         if client is not None and now - self._last_health >= 5.0:
             log_health(client, video)
             self._last_health = now
@@ -1025,6 +1194,11 @@ class SessionCoordinator(QObject):
         )
         can_recover = not busy and not blocked
 
+        rec_active, rec_elapsed, rec_dropped, rec_err, rec_path = (
+            self._recording_snapshot()
+        )
+        capture_avail = video is not None and not video_stale
+
         if logic is not None and client is not None and conn.session_ready:
             mstat = logic.motors.status
             bounds_rc = tuple(int(b[1]) for b in logic.bounds)
@@ -1113,6 +1287,12 @@ class SessionCoordinator(QObject):
                 launch_profile=self.profile.name,
                 busy=busy,
                 unconfirmed_disarm=unconfirmed_disarm,
+                capture_available=capture_avail,
+                recording_active=rec_active,
+                recording_elapsed=rec_elapsed,
+                recording_dropped=rec_dropped,
+                recording_error=rec_err,
+                recording_path=rec_path,
             )
 
         status_msg = conn.error or (
@@ -1193,6 +1373,12 @@ class SessionCoordinator(QObject):
             launch_profile=self.profile.name,
             busy=busy,
             unconfirmed_disarm=unconfirmed_disarm,
+            capture_available=capture_avail,
+            recording_active=rec_active,
+            recording_elapsed=rec_elapsed,
+            recording_dropped=rec_dropped,
+            recording_error=rec_err,
+            recording_path=rec_path,
         )
 
     def _emit_view_state(self) -> None:
@@ -1241,7 +1427,11 @@ class SessionCoordinator(QObject):
         self._closed = True
         self._control_timer.stop()
         self._ui_timer.stop()
+        if self._recorder is not None:
+            self.stop_recording(quiet=True)
         if self._connection is not None:
             self._connection.close()
+        if self._snapshot_thread is not None and self._snapshot_thread.is_alive():
+            self._snapshot_thread.join(2.0)
         self._logic = None
         self.gamepad.close()
