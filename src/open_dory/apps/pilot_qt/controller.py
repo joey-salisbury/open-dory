@@ -313,14 +313,22 @@ def _initialize_with_telemetry(
                 "detail": "Requesting vehicle telemetry streams",
             }
         try:
-            cfg = client.configure_telemetry(profile="rich")
+            cfg = client.configure_telemetry(profile="rich", skip_if_active=True)
             if connection is not None:
-                connection.result["telemetry_init"] = {
-                    "status": "configured",
-                    "requests_sent": int(cfg.requests_sent),
-                    "observed_messages": tuple(cfg.observed_messages),
-                    "detail": f"Sent {cfg.requests_sent} stream requests",
-                }
+                if cfg.requests_sent == 0:
+                    connection.result["telemetry_init"] = {
+                        "status": "active",
+                        "requests_sent": 0,
+                        "observed_messages": tuple(cfg.observed_messages),
+                        "detail": "Rich telemetry already streaming (stream requests skipped)",
+                    }
+                else:
+                    connection.result["telemetry_init"] = {
+                        "status": "configured",
+                        "requests_sent": int(cfg.requests_sent),
+                        "observed_messages": tuple(cfg.observed_messages),
+                        "detail": f"Sent {cfg.requests_sent} stream requests",
+                    }
         except (ConnectionLostError, AuthorizationRequiredError):
             raise
         except Exception as exc:
@@ -1117,7 +1125,7 @@ class SessionCoordinator(QObject):
                     "Initializing session..."
                     if conn.state == "Initializing"
                     else (
-                        "Requesting vehicle telemetry (may take ~30 s on hardware)..."
+                        "Configuring telemetry streams (may take ~30 s if not already active)..."
                         if conn.state == "Requesting telemetry"
                         else (
                             "Running restricted disarm-only recovery..."

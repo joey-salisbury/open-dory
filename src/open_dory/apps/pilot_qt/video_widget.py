@@ -707,11 +707,28 @@ class PreparationBanner(QFrame):
 
     def update_state(self, view: PilotViewState) -> None:
         if view.connection_state == "Requesting telemetry":
-            _set_text(self.label, "Loading telemetry…")
-            self.setToolTip(
-                "Requesting vehicle telemetry before starting manual controls "
-                "(may take ~30 s on hardware). Live video stays active."
+            has_sensors = any(
+                value is not None
+                for value in (
+                    view.battery_remaining,
+                    view.battery_voltage_mv,
+                    view.pressure_abs,
+                    view.attitude_raw,
+                    view.heading_raw,
+                )
             )
+            if has_sensors:
+                _set_text(self.label, "Finalizing telemetry setup…")
+                self.setToolTip(
+                    "Telemetry readings are arriving while stream configuration "
+                    "finishes before enabling manual controls."
+                )
+            else:
+                _set_text(self.label, "Configuring telemetry streams…")
+                self.setToolTip(
+                    "Requesting vehicle telemetry streams before starting manual "
+                    "controls (may take ~30 s on cold start). Live video stays active."
+                )
         elif view.connection_state == "Initializing":
             _set_text(self.label, "Initializing controls…")
             self.setToolTip(

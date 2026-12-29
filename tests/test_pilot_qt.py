@@ -868,7 +868,7 @@ def test_initialize_with_telemetry_ordering_and_failures():
             ),
             connect=lambda: order.append("connect"),
             initialize_control=lambda **kw: order.append(("init", kw)),
-            configure_telemetry=lambda profile="rich": (
+            configure_telemetry=lambda profile="rich", **kw: (
                 order.append(("telemetry", profile)),
                 (
                     (_ for _ in ()).throw(cfg_effect)
@@ -1083,11 +1083,26 @@ def test_progressive_video_loading_states_and_cancel():
     vp.set_frame(img)
     assert vp.state_card.isHidden()
     assert not vp.prep_banner.isHidden()
-    assert "Loading telemetry" in vp.prep_banner.label.text()
+    assert "Configuring telemetry streams" in vp.prep_banner.label.text()
     assert vp.canvas._dimmed is False
     assert vp.overlay.batt_val.text() == "Loading…"
     assert vp.overlay.press_val.text() == "Loading…"
     assert not vp.prep_banner.cancel_btn.isHidden()
+
+    # Once readings are already populated during Requesting telemetry, status must not say "Loading telemetry".
+    populated_req = PilotViewState(
+        **{
+            **live_req.__dict__,
+            "battery_remaining": 75,
+            "battery_voltage_mv": 11900,
+            "battery_fresh": True,
+            "pressure_abs": 1022.7,
+            "pressure_fresh": True,
+        }
+    )
+    vp.update_state(populated_req)
+    assert "Finalizing telemetry setup" in vp.prep_banner.label.text()
+    assert "75%" in vp.overlay.batt_val.text()
 
     # Clicking cancel emits cancel_requested.
     cancelled = []
@@ -1192,3 +1207,134 @@ def test_battery_indicator_states_and_provenance_tooltip():
     )
     assert ind.label.text() == "11.9V*"
     ind.close()
+
+
+def test_configure_telemetry_skip_if_active_semantics():
+    import time as _time
+
+    from open_dory import DoryClient
+    from open_dory.exceptions import SessionStateError
+
+    # 1. Cold start: skip_if_active=True sends the full 40 requests when only heartbeat is present.
+    cold = DoryClient(video=False)
+    try:
+        cold.connect()
+        cold.initialize_control(authorize_control=True, authorize_led=True)
+        cfg = cold.configure_telemetry(profile="rich", skip_if_active=True)
+        assert cfg.requests_sent == 40
+    finally:
+        cold.close()
+
+    # 2. Already-active rich stream: >=2 fresh samples of all required types skips requests.
+    warm = DoryClient(video=False)
+    try:
+        warm.connect()
+        warm.initialize_control(authorize_control=True, authorize_led=True)
+        # Simulate pre-existing active rich stream on the vehicle before configure_telemetry.
+        warm._peer.rich = True
+        deadline = _time.monotonic() + 2.0
+        while not warm._rich_telemetry_active():
+            assert _time.monotonic() < deadline, "rich stream did not become active"
+            _time.sleep(0.02)
+        skipped = warm.configure_telemetry(profile="rich", skip_if_active=True)
+        assert skipped.requests_sent == 0
+        assert "BATTERY_STATUS" in skipped.observed_messages
+        assert "ATTITUDE" in skipped.observed_messages
+
+        # Default skip_if_active=False preserves existing full-sequence API behavior.
+        full = warm.configure_telemetry(profile="rich")
+        assert full.requests_sent == 40
+
+        # Motor runtime exclusion still applies to skip_if_active=True.
+        warm.motors.start(authorize_propulsion=True)
+        with pytest.raises(SessionStateError):
+            warm.configure_telemetry(profile="rich", skip_if_active=True)
+    finally:
+        warm.close()
+
+    # 3. Single receipt, partial telemetry, and stale observations must NOT skip.
+    partial = DoryClient(video=False)
+    try:
+        partial.connect()
+        partial.initialize_control(authorize_control=True, authorize_led=True)
+        now = _time.monotonic()
+        # Only a single sample of each type -> must NOT skip.
+        with partial._condition:
+            fake_msg = partial._heartbeat
+            assert fake_msg is not None
+            for key in (
+                "heartbeat",
+                "attitude",
+                "raw_imu",
+                "pressure",
+                "vfr_hud",
+                "battery",
+                "system_status",
+            ):
+                partial._observations[key] = (object(), fake_msg, ())
+                partial._observation_counts[key] = 1
+            assert not partial._rich_telemetry_active()
+
+            # Multiple samples, but missing one required type (pressure) -> must NOT skip.
+            for key in (
+                "heartbeat",
+                "attitude",
+                "raw_imu",
+                "vfr_hud",
+                "battery",
+                "system_status",
+            ):
+                partial._observation_counts[key] = 3
+            partial._observations.pop("pressure", None)
+            partial._observation_counts.pop("pressure", None)
+            assert not partial._rich_telemetry_active()
+
+            # All present with >=2 samples, but stale timestamp -> must NOT skip.
+            from types import SimpleNamespace
+
+            stale_msg = SimpleNamespace(received_at=now - partial._freshness - 1.0)
+            partial._observations["pressure"] = (object(), stale_msg, ())
+            partial._observation_counts["pressure"] = 3
+            assert not partial._rich_telemetry_active()
+    finally:
+        partial.close()
+
+
+def test_coordinator_reports_active_status_when_streams_already_running(tmp_path):
+    import time as _time
+
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    def warm_client(**kwargs):
+        client = DoryClient(transport="memory", video=kwargs["video"])
+        orig_connect = client.connect
+
+        def wrapped_connect(*a, **kw):
+            res = orig_connect(*a, **kw)
+            client._peer.rich = True
+            _time.sleep(0.5)
+            return res
+
+        client.connect = wrapped_connect  # type: ignore[method-assign]
+        return client
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "warm.ini"), QSettings.Format.IniFormat)
+    )
+    coord = SessionCoordinator(preferences=store, client_factory=warm_client)
+    try:
+        assert coord.start_session("simulation")
+        _wait_until(
+            app, lambda: coord.current_view.connection_state == "Ready/disarmed"
+        )
+        view = coord.current_view
+        assert view.telemetry_init_status == "active"
+        assert "already streaming" in view.telemetry_init_detail
+        assert view.battery_remaining == 80
+    finally:
+        coord.close()
