@@ -1,4 +1,4 @@
-"""Recovery acquisition and disarm over concrete-shape UDP mocks; no sockets."""
+"""Disabled recovery performs zero HTTP or MAVLink TX over concrete UDP mocks."""
 
 import time
 
@@ -6,12 +6,15 @@ import pytest
 
 from open_dory import DoryClient
 from open_dory._simulation import SimulatedPeer
+from open_dory.exceptions import SessionStateError
 
 
-@pytest.mark.parametrize("grant", [True, False])
-def test_recovery_http_grant_and_single_bounded_disarm(monkeypatch, grant):
+@pytest.mark.parametrize("armed", [True, False])
+def test_disabled_recovery_and_observation_send_zero_http_or_mavlink(
+    monkeypatch, armed
+):
     peer = SimulatedPeer()
-    peer.motor_armed = True
+    peer.motor_armed = armed
     calls = []
 
     class Transport:
@@ -26,12 +29,12 @@ def test_recovery_http_grant_and_single_bounded_disarm(monkeypatch, grant):
             ]
 
         def send(self, *args):
-            raise AssertionError("recovery must use bounded disarm send only")
+            calls.append("send")
+            raise AssertionError("observation/disabled recovery must not send MAVLink")
 
-        def send_bounded(self, frame, endpoint):
-            calls.append("disarm")
-            assert endpoint == ("192.168.1.1", 14550)
-            peer.consume_motor(frame, time.monotonic())
+        def send_bounded(self, *args):
+            calls.append("send_bounded")
+            raise AssertionError("observation/disabled recovery must not send MAVLink")
 
         def close(self):
             pass
@@ -50,10 +53,8 @@ def test_recovery_http_grant_and_single_bounded_disarm(monkeypatch, grant):
             pass
 
     def obtain(stop, bind):
-        assert not stop.is_set() and bind == "192.168.1.21"
         calls.append("http")
-        if not grant:
-            raise OSError("HTTP ownership ambiguous")
+        raise AssertionError("observation/disabled recovery must not acquire HTTP")
 
     monkeypatch.setattr("open_dory.mavlink.transport.UdpMavlinkTransport", Transport)
     monkeypatch.setattr("open_dory.netcode.lifecycle.NetcodeSessionManager", Manager)
@@ -63,17 +64,14 @@ def test_recovery_http_grant_and_single_bounded_disarm(monkeypatch, grant):
     )
     try:
         client.connect()
-        if grant:
+        with pytest.raises(SessionStateError, match="disabled"):
             client.initialize_recovery(authorize_disarm=True)
-            result = client.recovery.disarm(timeout=1)
-            assert result.phase == "CONFIRMED_DISARMED"
-            assert calls == ["http", "disarm"]
-            assert len(peer.motor_frames) == 1
-        else:
-            with pytest.raises(OSError):
-                client.initialize_recovery(authorize_disarm=True)
-            assert client.status.state == "FAILED"
-            assert client.status.acquisition == "ambiguous"
-            assert calls == ["http"] and not peer.motor_frames
+        with pytest.raises(SessionStateError, match="disabled"):
+            client.recovery.disarm(timeout=1)
+        assert client.status.state == "CONNECTED"
+        assert client.status.initialization == "NOT_STARTED"
+        assert client.status.acquisition == "not_attempted"
+        assert client.recovery.status.phase == "DISABLED"
+        assert calls == [] and not peer.motor_frames
     finally:
         client.close()

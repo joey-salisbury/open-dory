@@ -1,4 +1,10 @@
-"""Restricted disarm-only session capability; no movement runtime or RC writer."""
+"""Disabled automatic/restricted disarm-only recovery capability.
+
+Automatic connect-and-disarm recovery is disabled following an observed
+unexpected-propulsion event when ``COMMAND_LONG(400, param1=0)`` was sent to a
+vehicle reporting disarmed. Use observation-only ``DoryClient.connect()`` to
+inspect fresh vehicle state without transmitting propulsion-affecting commands.
+"""
 
 from __future__ import annotations
 
@@ -6,10 +12,17 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
-from open_dory.exceptions import SessionStateError, TimeoutError
+from open_dory.exceptions import SessionStateError
 
 if TYPE_CHECKING:
     from open_dory.client import DoryClient
+
+RECOVERY_DISABLED_REASON = (
+    "automatic/restricted recovery disarm is disabled due to an unexpected-propulsion "
+    "defect when sending COMMAND_LONG(400, param1=0) to a disarmed vehicle; use "
+    "observation-only connect() to inspect fresh telemetry without sending "
+    "propulsion-affecting commands"
+)
 
 
 @dataclass(frozen=True)
@@ -23,12 +36,12 @@ class RecoveryStatus:
 
 
 class RecoveryControl:
-    """One explicitly requested disarm per recovery session, without authority."""
+    """Fail-closed placeholder; automatic recovery disarm is disabled."""
 
     def __init__(self, client: DoryClient) -> None:
         self._client = client
         self._sent_at: Optional[float] = None
-        self._phase = "NOT_STARTED"
+        self._phase = "DISABLED"
         self._ack: Optional[int] = None
         self._deadline = 0.0
 
@@ -51,64 +64,9 @@ class RecoveryControl:
             return RecoveryStatus(self._phase, self._ack, armed)
 
     def _observe(self, name: str, fields: dict, at: float) -> None:
-        if self._sent_at is None or at < self._sent_at:
-            return
-        if (
-            name == "COMMAND_ACK"
-            and fields.get("command") == 400
-            and fields.get("target_system", 0) in (0, 255)
-            and fields.get("target_component", 0) in (0, 190)
-            and self._ack is None
-        ):
-            self._ack = int(fields["result"])
+        del name, fields, at
 
     def disarm(self, *, timeout: float = 3.0) -> RecoveryStatus:
-        """Request once; require accepted ACK and a subsequent disarmed heartbeat.
-
-        A timeout or rejected/ambiguous reply never triggers an automatic retry.
-        Closing the client cancels the operation. Physical interoperability of
-        recovery entry remains unvalidated; ordinary initialization is unchanged.
-        """
-        from open_dory.client import _seconds
-
-        _seconds(timeout, "timeout")
-        client = self._client
-        with client._operation:
-            deadline = time.monotonic() + timeout
-            with client._condition:
-                client._ready()
-                if client._initialization != "RECOVERY_READY":
-                    raise SessionStateError("initialize_recovery first")
-                if self._phase != "READY":
-                    raise SessionStateError(
-                        "disarm already attempted; no automatic retry"
-                    )
-                self._phase = "DISARMING"
-                self._deadline = deadline
-            try:
-                client._send("recovery_disarm")
-                with client._condition:
-                    while True:
-                        client._ready()
-                        if self._ack is not None and self._ack != 0:
-                            raise SessionStateError("recovery disarm rejected")
-                        heartbeat = client._heartbeat
-                        if (
-                            self._ack == 0
-                            and heartbeat is not None
-                            and self._sent_at is not None
-                            and heartbeat.received_at > self._sent_at
-                            and heartbeat.fields["base_mode"] == 0
-                        ):
-                            self._phase = "CONFIRMED_DISARMED"
-                            return self.status
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise TimeoutError(
-                                "recovery disarm unconfirmed; physical state unknown"
-                            )
-                        client._condition.wait(min(remaining, 0.05))
-            except Exception:
-                with client._condition:
-                    self._phase = "UNCONFIRMED"
-                raise
+        """Disabled fail-closed stub; never acquires control or transmits frames."""
+        del timeout
+        raise SessionStateError(RECOVERY_DISABLED_REASON)

@@ -109,7 +109,7 @@ def create_main_window(coordinator: Any, *, preferences_store: Any) -> Any:
             self.viewport.cancel_requested.connect(
                 self.coordinator.cancel_or_disconnect
             )
-            self.viewport.recovery_requested.connect(self.coordinator.start_recovery)
+            self.viewport.observe_requested.connect(self.coordinator.start_observation)
             self.viewport.overlay_toggled.connect(self._on_overlay_toggled)
             self.viewport.photo_requested.connect(self.coordinator.capture_photo)
             self.viewport.record_toggled.connect(self.coordinator.toggle_recording)
@@ -125,7 +125,7 @@ def create_main_window(coordinator: Any, *, preferences_store: Any) -> Any:
             self.footer.mappings_requested.connect(self._open_mappings)
             self.footer.retry_requested.connect(self.coordinator.retry)
             self.footer.cancel_requested.connect(self.coordinator.cancel_or_disconnect)
-            self.footer.recovery_requested.connect(self.coordinator.start_recovery)
+            self.footer.observe_requested.connect(self.coordinator.start_observation)
             self.footer.diagnostics_toggled.connect(self._on_diagnostics_toggled)
 
             self.coordinator.state_changed.connect(self._on_state_changed)
@@ -290,6 +290,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         "override startup behavior."
     )
     args = parser.parse_args(raw_argv)
+    if args.recovery_only:
+        from open_dory.recovery import RECOVERY_DISABLED_REASON
+
+        parser.error(RECOVERY_DISABLED_REASON)
     try:
         if args.controller_index < 0:
             raise ValueError("controller index must be nonnegative")

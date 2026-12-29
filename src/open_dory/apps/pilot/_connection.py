@@ -57,27 +57,35 @@ class PilotConnection:
         with self.lock:
             if self.busy or self.blocked:
                 return False
+            if recovery:
+                from open_dory.recovery import RECOVERY_DISABLED_REASON
+
+                self.recovery = False
+                self.observation_only = False
+                self.state = "Not connected"
+                self.error = (
+                    f"{RECOVERY_DISABLED_REASON}. "
+                    "Use Observe Vehicle State (F7) for read-only reconnection."
+                )
+                logging.warning("blocked disabled recovery attempt")
+                return False
             if self.args.transport == "udp" and not (
                 self.args.authorize_connect
                 and (
                     observation_only
-                    or (
-                        self.args.authorize_control
-                        and (recovery or self.args.authorize_propulsion)
-                    )
+                    or (self.args.authorize_control and self.args.authorize_propulsion)
                 )
             ):
                 self.state = "Not connected"
                 self.error = (
                     "UDP observation needs connect authorization; "
-                    "recovery needs connect and control authorization; "
-                    "normal piloting also needs propulsion authorization."
+                    "normal piloting also needs control and propulsion authorization."
                 )
                 return False
             self.client = self.video = None
             self.stop = threading.Event()
             self.session_ready = False
-            self.recovery = recovery
+            self.recovery = False
             self.observation_only = observation_only
             self.result = {}
             self.binding = {}
@@ -156,18 +164,10 @@ class PilotConnection:
                 if self.stop.is_set():
                     return
             if self.recovery:
-                client.connect()
-                self.state = "Recovery/disarm"
-                client.initialize_recovery(authorize_disarm=True)
-                if self.stop.is_set():
-                    return
-                outcome = client.recovery.disarm()
-                self.result["recovery"] = asdict(outcome)
-                self.error = (
-                    "Protocol disarm confirmed; physical stopping not established. "
-                    "Open Connect to Dory for a fresh normal session."
-                )
-                return
+                from open_dory.exceptions import SessionStateError
+                from open_dory.recovery import RECOVERY_DISABLED_REASON
+
+                raise SessionStateError(RECOVERY_DISABLED_REASON)
             # The worker owns initialization, conversion and teardown, not SDL.
             client.connect()
             self.state = "Initializing"

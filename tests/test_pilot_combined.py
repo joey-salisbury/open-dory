@@ -137,7 +137,9 @@ def test_profiles_teardown_and_deliberate_fresh_session(monkeypatch, ending, lau
     assert report["selected_mode"] == launch and report["pending_mode"] is None
     assert report["runtime_control"]["surge"]["positive"] == 400
     assert report["profile"]["control"]["pitch_delta"] == 200
-    assert report["shutdown"]["outcome"] == "confirmed_disarmed"
+    assert report["shutdown"]["outcome"] == "already_disarmed"
+    assert report["shutdown"]["command_sent"] is False
+    assert report["shutdown"]["physical_state"] == "unknown"
     assert len(report["connection_attempts"]) == 2
     assert any("MODE:" in " ".join(lines) for lines in frames)
     assert all(client.close_report.complete for client in clients)
@@ -172,11 +174,15 @@ def test_cancelled_profile_startup_then_recovery_then_normal_session():
         wait_for(lambda: not manager.busy)
         assert manager.state == "Not connected"
         assert clients[0]._motor is None and clients[0].close_report.complete
-        assert manager.start(recovery=True)
+        assert manager.start(recovery=True) is False
+        assert len(clients) == 1
+        assert manager.start(observation_only=True)
+        wait_for(lambda: manager.session_ready)
+        assert clients[1]._motor is None
+        assert not clients[1]._peer.motor_frames
+        assert len(calls) == 1  # Observation bypasses profile initialization entirely.
+        manager.cancel()
         wait_for(lambda: not manager.busy)
-        assert clients[1]._motor is None and manager.video is None
-        assert manager.result["recovery"]["phase"] == "CONFIRMED_DISARMED"
-        assert len(calls) == 1  # Recovery bypasses profile initialization entirely.
         assert manager.start()
         wait_for(lambda: manager.session_ready)
         state = clients[2].motors.status

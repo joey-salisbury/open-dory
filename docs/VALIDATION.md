@@ -75,22 +75,27 @@ CI and do not imply Linux/macOS hardware validation or calibrated performance.
     combined manual movement (surge/heave ±60, yaw ±40, commanded pitch ±100 RC
     units), three arm/disarm cycles with accepted ACKs and matching observed
     heartbeat state, and retained pitch/LED command composition.
-- **Hardware recovery acceptance (operator-reported, following PR #59):**
-  - **R1–R3 (Normal lifecycle and warnings):** Passed.
-  - **R4 (Wi-Fi loss and restricted OpenDory recovery):** When Wi-Fi was
-    disconnected during armed operation, thrusters remained engaged. After Wi-Fi
-    restoration, OpenDory's restricted Recovery / Disarm mode successfully
-    disarmed the vehicle, with physical stopping confirmed by the operator.
-    (Post-recovery UX defects—a nonfunctional **Close Recovery** button and
-    unclear return to a fresh authorized normal session—are fixed in the
-    subsequent recovery lifecycle change.)
+- **Hardware recovery acceptance (operator-reported, superseded by post-PR #60 defect):**
+  - **R1–R3 (Normal lifecycle and warnings):** Passed in the earlier run.
+  - **R4 (Wi-Fi loss and restricted OpenDory recovery — SUPERSEDED / FAILED):**
+    When Wi-Fi was disconnected during armed operation, thrusters remained
+    engaged. In the first post-PR #59 test, restricted Recovery / Disarm stopped
+    the thrusters after Wi-Fi returned. However, in **subsequent post-PR #60
+    hardware acceptance**, selecting `F7` Recovery after Wi-Fi loss while
+    **disarmed** unexpectedly **engaged the physical thrusters** while Pilot
+    displayed **"Protocol disarm confirmed."** `Retry (F5)` from the Link
+    Unavailable screen also failed to establish a normal connection. This
+    critical defect **supersedes** the prior R4 recovery acceptance. Automatic
+    connect-and-disarm recovery is now **disabled** across the SDK, Qt Pilot,
+    legacy Pilot, CLI (`--recovery-only`), and `F7` shortcut, and replaced with
+    read-only **Observe Vehicle State (F7)**.
   - **R5 (Application termination):** Following termination of the Pilot
-    application during armed operation, thrusters automatically stopped in that
-    test, and a fresh Pilot process successfully connected, armed, and operated
-    the vehicle without a Dory power cycle. This single observation does **not**
-    establish universal crash-stop behavior.
+    application during armed operation in the earlier run, thrusters
+    automatically stopped and a fresh Pilot process connected, armed, and
+    operated the vehicle without a Dory power cycle. This single observation
+    does **not** establish universal crash-stop behavior.
   - **R6 (OEM fallback):** Official CHASING app fallback was successfully
-    demonstrated during previous testing (not repeated in this test session).
+    demonstrated during earlier testing (not repeated in these sessions).
 
 Those values are **RC command units**, not calibrated thrust, velocity, or
 angles. Reported acceptance does **not** attest to calibrated movement envelopes
@@ -108,27 +113,35 @@ crash-stop behavior, or guaranteed physical recovery.
   remote ownership. The pilot attempts a bounded explicit disarm on normal exit
   or recoverable errors only while session/readiness checks pass; abrupt
   termination cannot run cleanup handlers.
-- **Loss of communications and recovery:** During testing, the vehicle's
-  thrusters remained engaged when Wi-Fi was disconnected during armed
-  operation (R4) and following an earlier application failure. In the tested R4
-  scenario, after Wi-Fi was restored, OpenDory's restricted Recovery / Disarm
-  mode (`initialize_recovery()` / **Recovery (F7)**) disarmed the vehicle with
-  physical stopping confirmed by the operator. In a separate test (R5),
-  thrusters automatically stopped after Pilot was terminated during armed
-  operation and a fresh Pilot process reconnected, armed, and operated the
-  vehicle without a power cycle; that single observation does **not** establish
-  universal crash-stop behavior. Official CHASING application fallback was also
-  demonstrated during earlier testing (R6, not repeated in the R4/R5 session).
-  None of these single-scenario observations guarantee stopping or recovery
-  under future failure conditions, and the initiating cause of the earlier
-  connection loss remains unresolved. Do not rely exclusively on either
-  OpenDory or the official CHASING application as an emergency stopping
-  mechanism. Operate under direct supervision with people clear of the thrusters
-  and an independently usable means of safely intervening if communications are
-  lost, following manufacturer handling guidance (stay within buoy Wi-Fi range,
-  keep the tether free for manual retrieval, and avoid running thrusters out of
-  water). Do not deliberately interrupt armed communications or attempt an armed
-  recovery handoff outside a separately reviewed safety procedure. See
+- **Loss of communications and disabled recovery:** During testing, the
+  vehicle's thrusters remained engaged when Wi-Fi was disconnected during armed
+  operation (R4) and following an earlier application failure. In subsequent
+  testing after Wi-Fi loss while **disarmed**, restricted Recovery / Disarm
+  (`initialize_recovery()` / `F7`) unexpectedly engaged the physical thrusters
+  while reporting `"Protocol disarm confirmed."` Automatic connect-and-disarm
+  recovery is therefore **disabled** and fails closed across all SDK, CLI, and
+  UI entry points; `F7` now performs read-only **Observe Vehicle State** with no
+  HTTP control acquisition or outbound propulsion commands. Normal SDK disarm
+  paths also withhold `COMMAND_LONG(400, param1=0)` unless the vehicle is
+  freshly observed armed (and explicitly distinguish `already_disarmed`,
+  `cancelled_unsent_arm`, `refused`, `unconfirmed`, `session_unavailable`, and
+  `confirmed_disarmed`, without claiming withholding proves physical stopping).
+  Containment alone does **not** resolve the live-propulsion release gate. In a
+  separate earlier test (R5), thrusters automatically stopped after Pilot was
+  terminated during armed operation and a fresh Pilot process reconnected,
+  armed, and operated the vehicle without a power cycle; that single
+  observation does **not** establish universal crash-stop behavior. Official
+  CHASING application fallback was also demonstrated during earlier testing
+  (R6, not repeated in the later sessions). None of these observations
+  guarantee stopping or recovery under future failure conditions, and the
+  initiating cause of the earlier connection loss remains unresolved. Do not
+  rely exclusively on either OpenDory or the official CHASING application as an
+  emergency stopping mechanism. **Do not retrieve, handle, or disconnect the
+  buoy-side tether on an actively propelling Dory as an emergency stopping
+  method**: handling a propelling vehicle is hazardous, and wet electrical
+  disconnection of the tether connector is unverified. Do not intentionally test
+  tether disconnection or deliberately interrupt armed communications outside a
+  separately reviewed safety procedure. See
   [Pilot connection and recovery](PILOT_CONNECTION.md) for session details.
 - **Ownership unestablished:** HTTP control-grant exclusivity, remote ownership
   release, and competing-controller detection remain unestablished. No force
@@ -148,8 +161,11 @@ crash-stop behavior, or guaranteed physical recovery.
   but toggling LEDs while armed/moving is not separately established.
 - **Initialization waits:** `initialize_control()` retains 25 s of
   unconditional fixed waits (15 s settle + 10 s GCS-heartbeat wait) within
-  roughly 28 s total physical initialization on UDP. Rich telemetry
-  configuration adds ~30 s when streams are not already active.
+  roughly 28 s total physical initialization on UDP. These waits remain
+  unchanged while tracked separately for optimization and validation. Rich
+  telemetry configuration adds ~30 s when streams are not already active.
+  Heartbeat state tuple transitions `(base_mode, custom_mode, system_status)`
+  and initialization rejections are logged at `INFO`/`WARNING` level.
 - **Video fidelity and latency:** Live camera presentation accuracy, lossless
   delivery, and exposure-to-display latency are unmeasured.
 - **Local MP4 finalization:** Abrupt process termination (for example `SIGKILL`

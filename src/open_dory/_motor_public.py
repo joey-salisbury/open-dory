@@ -116,13 +116,26 @@ class ContinuousRuntime(MotorRuntime):
             return CancellationResult(self.cancel())
 
     def request_transition(self, armed: bool) -> int:
-        """Explicit cycles with neutral-before-arm and no ambiguous automatic rearm."""
+        """Explicit cycles with neutral-before-arm and no redundant disarmed TX."""
         with self.lock:
-            if not armed and self.pending == "disarm":
-                return self.transition_id
-            if not armed and self.phase == "DISARMED" and self.observed is False:
-                self.cancel()
-                return self.transition_id
+            if not armed:
+                if self.revoked or self.clock() >= self.deadline:
+                    raise SessionStateError("motor run revoked/expired")
+                if self.pending == "disarm":
+                    return self.transition_id
+                if self._observed_fresh() and self.observed is False:
+                    if self.phase == "DISARMED":
+                        self.cancel()
+                        self.disarm_outcome = "already_observed_disarmed"
+                        self._event(
+                            "disarm_withheld",
+                            reason="already_observed_disarmed",
+                        )
+                        return self.transition_id
+                    if self.phase == "ARMING" and self.command_due == "arm":
+                        self.transition(False)
+                        self.transition_id += 1
+                        return self.transition_id
             if armed:
                 if (
                     self.token is None
@@ -286,6 +299,7 @@ class ContinuousRuntime(MotorRuntime):
                     self.phase,
                     self.ack,
                     self.association_uncertain,
+                    self.disarm_outcome,
                 ),
                 self.observed,
                 self.observed_at,

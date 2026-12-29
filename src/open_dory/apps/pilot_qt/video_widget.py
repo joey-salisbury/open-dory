@@ -378,10 +378,16 @@ class TelemetryOverlay(QFrame):
             "Centered target pitch command (-100% to +100%), not measured angle."
         )
         grid.addWidget(self.pitch_bar, 1, 0, 1, 2, Qt.AlignmentFlag.AlignRight)
-        self._batt_key, self.batt_val = row(2, "Battery*")
-        self._press_key, self.press_val = row(3, "Pressure*")
-        self._att_key, self.att_val = row(4, "Attitude*")
-        self._hdg_key, self.hdg_val = row(5, "Heading*")
+        self._hb_key, self.hb_val = row(2, "Heartbeat")
+        self._hb_key.setToolTip(
+            "Raw (base_mode, custom_mode, system_status) observed from vehicle. "
+            "Physical thruster state is unknown from telemetry alone."
+        )
+        self.hb_val.setToolTip(self._hb_key.toolTip())
+        self._batt_key, self.batt_val = row(3, "Battery*")
+        self._press_key, self.press_val = row(4, "Pressure*")
+        self._att_key, self.att_val = row(5, "Attitude*")
+        self._hdg_key, self.hdg_val = row(6, "Heading*")
 
         self.note = QLabel("*Unvalidated raw data. Target ≠ angle.")
         self.note.setObjectName("SmallLabel")
@@ -415,6 +421,15 @@ class TelemetryOverlay(QFrame):
         else:
             _set_text(self.pitch_val, "Preparing…" if loading else "—")
             self.pitch_bar.set_value(None)
+
+        if view.heartbeat_tuple is not None:
+            age_txt = (
+                f" {view.heartbeat_age:.1f}s" if view.heartbeat_age is not None else ""
+            )
+            st = "" if view.heartbeat_fresh else " stale"
+            _set_text(self.hb_val, f"{view.heartbeat_tuple}{age_txt}{st}")
+        else:
+            _set_text(self.hb_val, "Loading…" if loading else "None")
 
         if view.battery_remaining is not None or view.battery_voltage_mv is not None:
             batt_text = _format_battery(view)
@@ -454,7 +469,7 @@ class StateCard(QFrame):
     simulate_requested = Signal()
     retry_requested = Signal()
     cancel_requested = Signal()
-    recovery_requested = Signal()
+    observe_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -524,10 +539,13 @@ class StateCard(QFrame):
 
         layout.addLayout(buttons)
 
-        self.recovery_btn = QPushButton("Recovery: connect + disarm (F7)")
-        self.recovery_btn.setObjectName("RecoveryButton")
-        self.recovery_btn.clicked.connect(self.recovery_requested.emit)
-        layout.addWidget(self.recovery_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.observe_btn = QPushButton("Observe Vehicle State (F7)")
+        self.observe_btn.setObjectName("SecondaryCta")
+        self.observe_btn.setToolTip(
+            "Read-only reconnect: zero HTTP control acquisition and zero propulsion commands."
+        )
+        self.observe_btn.clicked.connect(self.observe_requested.emit)
+        layout.addWidget(self.observe_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.footnote = QLabel(
             "Simulation opens no sockets and sends no hardware traffic. "
@@ -617,10 +635,9 @@ class StateCard(QFrame):
             show_simulate = True
             show_recovery = True
             footnote = (
-                "Use Options… to explicitly authorize a new normal session, or "
-                "Recovery (F7) to attempt a disarm-only connection."
-                if is_recovery
-                else "Recovery attempts one disarm-only connection and cannot arm or move."
+                "Automatic disarm recovery is disabled. Use Observe Vehicle State "
+                "(F7) for read-only telemetry; if thrusters remain active, use the "
+                "official CHASING app or independent safe intervention."
             )
         elif recovery_complete:
             eyebrow = "RECOVERY COMPLETE"
@@ -717,7 +734,7 @@ class StateCard(QFrame):
             show_cancel,
             cancel_enabled,
             show_recovery,
-            view.can_recover,
+            view.can_observe,
         )
         if render_key == self._last_render_key:
             return False
@@ -741,8 +758,8 @@ class StateCard(QFrame):
         self.retry_btn.setEnabled(view.can_retry)
         self.cancel_btn.setVisible(show_cancel)
         self.cancel_btn.setEnabled(cancel_enabled)
-        self.recovery_btn.setVisible(show_recovery)
-        self.recovery_btn.setEnabled(view.can_recover)
+        self.observe_btn.setVisible(show_recovery)
+        self.observe_btn.setEnabled(view.can_observe)
         return True
 
 
@@ -1040,7 +1057,7 @@ class VideoViewport(QWidget):
     simulate_requested = Signal()
     retry_requested = Signal()
     cancel_requested = Signal()
-    recovery_requested = Signal()
+    observe_requested = Signal()
     overlay_toggled = Signal(bool)
     photo_requested = Signal()
     record_toggled = Signal()
@@ -1061,7 +1078,7 @@ class VideoViewport(QWidget):
         self.state_card.simulate_requested.connect(self.simulate_requested.emit)
         self.state_card.retry_requested.connect(self.retry_requested.emit)
         self.state_card.cancel_requested.connect(self.cancel_requested.emit)
-        self.state_card.recovery_requested.connect(self.recovery_requested.emit)
+        self.state_card.observe_requested.connect(self.observe_requested.emit)
 
         self.prep_banner = PreparationBanner(self)
         self.prep_banner.cancel_requested.connect(self.cancel_requested.emit)

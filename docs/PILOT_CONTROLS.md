@@ -138,8 +138,9 @@ the SDK maximum 230 and physical polarity/calibration causality qualified.
 Rate 0.8/delta 100 and rate 0.4/delta 200 both command nominal 80 RC/s with different
 endpoints. No calibration or new pitch/OEM protocol operation is introduced.
 
-Connection-loss root cause, universal crash-stop behavior, and guaranteed
-recovery remain unresolved qualifications; profile convenience does not resolve
-them. Do not induce armed communications loss or an armed recovery handoff
-during routine hardware acceptance. See
-[operating limitations](VALIDATION.md#operating-limitations).
+Connection-loss root cause, universal crash-stop behavior, and the disabled
+automatic recovery defect remain unresolved qualifications; profile convenience
+does not resolve them. Do not induce armed communications loss or an armed
+recovery handoff during routine hardware acceptance, and do not retrieve,
+handle, or disconnect the buoy-side tether on an actively propelling Dory to
+stop it. See [operating limitations](VALIDATION.md#operating-limitations).

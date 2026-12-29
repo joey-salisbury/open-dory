@@ -13,8 +13,12 @@ def disarm_before_close(
     """Request disarm once while healthy; never retry or send after session loss.
 
     The public motor API and final transport checks remain authoritative if health
-    changes after a snapshot. Confirmation is protocol state, not physical stopping.
+    changes after a snapshot. Distinguishes already-observed disarmed, refused
+    (unknown/stale/uncertain), unconfirmed timeout, and confirmed protocol disarm.
+    None of these outcomes establishes independent physical stopping.
     """
+    from open_dory.exceptions import SessionStateError
+
     result: dict[str, Any] = {"outcome": "not_available", "physical_state": "unknown"}
     if client is None:
         return result
@@ -31,8 +35,6 @@ def disarm_before_close(
         # Initialization may have completed just before input processing failed.
         # Do not require the GUI's producer object to exist to request disarm.
         if logic is None:
-            from open_dory.exceptions import SessionStateError
-
             try:
                 _ = client.motors.status
             except SessionStateError:
@@ -49,11 +51,46 @@ def disarm_before_close(
             return result
         # Cancellation and disarm use the same public checks as operator input.
         # No cached sample is submitted, no authority is acquired, and no rearm.
-        if logic is None:
-            client.motors.disarm()
-        else:
-            logic.disarm()
-        logging.info("shutdown disarm requested (or already observed disarmed)")
+        try:
+            if logic is None:
+                client.motors.disarm()
+            else:
+                logic.disarm()
+        except SessionStateError as exc:
+            outcome_detail = None
+            try:
+                outcome_detail = getattr(
+                    client.motors.status.transition, "disarm_outcome", None
+                )
+            except Exception:
+                pass
+            result.update(
+                outcome="refused",
+                command_sent=False,
+                reason=str(exc) or type(exc).__name__,
+            )
+            if outcome_detail is not None:
+                result["disarm_outcome"] = outcome_detail
+            return result
+        post = client.motors.status
+        detail = getattr(post.transition, "disarm_outcome", None)
+        if detail == "already_observed_disarmed" and post.observed_armed is False:
+            result.update(
+                outcome="already_disarmed",
+                command_sent=False,
+                disarm_outcome=detail,
+            )
+            logging.info("shutdown disarm withheld: vehicle already observed disarmed")
+            return result
+        if detail == "cancelled_unsent_arm":
+            result.update(
+                outcome="cancelled_unsent_arm",
+                command_sent=False,
+                disarm_outcome=detail,
+            )
+            logging.info("shutdown cancelled unsent arm without transmitting disarm")
+            return result
+        logging.info("shutdown disarm requested")
         while True:
             vehicle = client.status
             state = client.motors.status

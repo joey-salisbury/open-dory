@@ -9,11 +9,22 @@ endorsed by CHASING.
 
 ## Pilot your Dory
 
-> **IMPORTANT — Loss of communications**
+> **IMPORTANT — Loss of communications & disabled recovery**
 >
 > OpenDory is experimental software. During testing, the vehicle's thrusters
 > remained engaged when Wi-Fi was disconnected during armed operation and
 > following an earlier application failure.
+>
+> **Critical defect — automatic recovery disabled:** In subsequent physical
+> testing after Wi-Fi loss while disarmed, OpenDory's restricted
+> connect-and-disarm recovery (`F7` / `initialize_recovery()`) unexpectedly
+> engaged the physical thrusters while reporting **"Protocol disarm confirmed."**
+> That supersedes earlier single-scenario recovery acceptance. Automatic
+> connect-and-disarm recovery is now **disabled** across the SDK, Qt Pilot,
+> legacy Pilot, CLI (`--recovery-only`), and `F7` shortcut, and replaced with
+> read-only **Observe Vehicle State (F7)** (zero HTTP control acquisition and
+> zero outbound propulsion commands). Containment alone does not resolve the
+> live-propulsion release gate.
 >
 > Do not assume that loss of Wi-Fi connectivity, application closure, or an
 > application crash will stop the vehicle. Although automatic stopping was
@@ -22,12 +33,12 @@ endorsed by CHASING.
 >
 > Operate under direct supervision, with people clear of the thrusters and an
 > independently usable means of safely intervening if communications are lost.
->
-> Keep the official CHASING application available for recovery (fallback was
-> demonstrated in earlier testing). OpenDory's restricted reconnect-and-disarm
-> mode stopped the vehicle in one tested Wi-Fi-loss scenario after connectivity
-> returned, but recovery is not guaranteed. Do not rely exclusively on either
-> application as an emergency stopping mechanism.
+> **Do not retrieve, handle, or disconnect the buoy-side tether on an actively
+> propelling Dory as an emergency stopping method** (wet electrical
+> disconnection is unverified and handling a propelling vehicle is hazardous).
+> Keep the official CHASING application available for fallback (demonstrated in
+> earlier testing, not repeated in the latest session). Do not rely exclusively
+> on either application as an emergency stopping mechanism.
 >
 > See [operating limitations](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations)
 > for full safety qualifications.
@@ -88,7 +99,7 @@ explicitly connect.
 - **Connect to Dory** lets you select one connection mode:
   - **Manual Piloting** (connect, control, propulsion, and normal lighting)
   - **Observation Only** (connect and view live video/telemetry; no control)
-  - **Restricted Recovery** (connect and issue one bounded disarm request)
+  - **Recovery / disarm only** is **disabled** pending safety validation
 - Advanced connection settings (collapsed by default) expose manual bind-address
   selection and the **Enhanced telemetry initialization** preference.
 - `opendory-pilot-qt` is retained as a compatibility alias for `opendory-pilot`.
@@ -100,8 +111,9 @@ do not arm the motors. UDP failure never falls back to simulation; there is no
 automatic reconnect. Live video displays progressively as soon as frames arrive
 while optional telemetry initialization finishes. Connection failures remain
 visible in the open window with **Retry Connection (F5)**, **Cancel /
-Disconnect (F6)**, and **Recovery: connect + disarm (F7)**. Recovery cannot arm
-or restore movement. See [connection lifecycle and qualifications](docs/PILOT_CONNECTION.md).
+Disconnect (F6)**, and **Observe Vehicle State (F7)** (read-only reconnection
+that sends no HTTP control acquisition or propulsion commands). See
+[connection lifecycle and qualifications](docs/PILOT_CONNECTION.md).
 
 Keep the window focused. Wait for live video, a connected session and confirmed
 disarmed status. Center sticks and release pitch triggers/movement keys, then

@@ -309,6 +309,32 @@ def test_disarm_before_logic_creation_uses_existing_runtime():
     client.motors.disarm.assert_called_once()
 
 
+def test_shutdown_distinguishes_already_disarmed_and_refused():
+    from open_dory.exceptions import SessionStateError
+
+    client = healthy_client()
+    client.motors.status.observed_armed = False
+    client.motors.status.transition.phase = "DISARMED"
+    client.motors.status.transition.disarm_outcome = "already_observed_disarmed"
+    client.motors.disarm = MagicMock()
+    already = shutdown.disarm_before_close(client, None)
+    assert already["outcome"] == "already_disarmed"
+    assert already["command_sent"] is False
+    assert already["physical_state"] == "unknown"
+
+    client2 = healthy_client()
+    client2.motors.status.observed_armed = None
+    client2.motors.status.transition.disarm_outcome = "refused_unknown_or_stale"
+    client2.motors.disarm = MagicMock(
+        side_effect=SessionStateError("disarm refused: unknown")
+    )
+    refused = shutdown.disarm_before_close(client2, None)
+    assert refused["outcome"] == "refused"
+    assert refused["command_sent"] is False
+    assert refused["disarm_outcome"] == "refused_unknown_or_stale"
+    assert refused["physical_state"] == "unknown"
+
+
 @pytest.mark.parametrize(
     "platform,env,tail",
     [

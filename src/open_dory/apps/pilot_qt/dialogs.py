@@ -47,7 +47,7 @@ _MAPPINGS = (
     ("Toggle lighting (commanded)", "A", "L"),
     ("Retry connection", "—", "F5"),
     ("Cancel / Disconnect", "—", "F6"),
-    ("Recovery: connect + disarm", "—", "F7"),
+    ("Observe vehicle state (read-only)", "—", "F7"),
     ("Fullscreen toggle", "—", "F11 (or double-click video)"),
 )
 
@@ -109,10 +109,12 @@ class ConnectDialog(QDialog):
         observe_desc.setWordWrap(True)
         observe_desc.setContentsMargins(25, 0, 0, 6)
 
-        self.recovery_radio = QRadioButton("Recovery / disarm only")
+        self.recovery_radio = QRadioButton("Recovery / disarm only (disabled)")
+        self.recovery_radio.setEnabled(False)
         self._mode_group.addButton(self.recovery_radio)
         recovery_desc = QLabel(
-            "One disarm request (recovery not guaranteed). Cannot arm or move."
+            "Disabled after unexpected propulsion on a disarmed vehicle. "
+            "Use Observation only to inspect fresh state without sending commands."
         )
         recovery_desc.setObjectName("SmallLabel")
         recovery_desc.setWordWrap(True)
@@ -184,8 +186,10 @@ class ConnectDialog(QDialog):
         self.manual_warning_title.setObjectName("SafetyWarningTitle")
         self.manual_warning_label = QLabel(
             "Thrusters may remain engaged if communications are lost. "
-            "Recovery is experimental. Maintain direct supervision and "
-            "an independent means of intervention."
+            "Automatic disarm recovery is disabled pending safety validation. "
+            "Maintain direct supervision and an independent means of intervention. "
+            "Do not retrieve, handle, or disconnect the tether on an actively "
+            "propelling Dory to stop it."
         )
         self.manual_warning_label.setObjectName("SafetyWarningBody")
         self.manual_warning_label.setWordWrap(True)
@@ -220,8 +224,6 @@ class ConnectDialog(QDialog):
     def selected_mode(self) -> ConnectionMode:
         if self.observe_radio.isChecked():
             return "udp_observe"
-        if self.recovery_radio.isChecked():
-            return "udp_recovery"
         return "udp_manual"
 
     def selected_bind_address(self) -> str:

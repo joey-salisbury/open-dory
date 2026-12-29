@@ -160,7 +160,7 @@ class PilotWindow:
         for rect, label in (
             ((8, 8, 205, 36), "Retry Connection (F5)"),
             ((223, 8, 205, 36), "Cancel / Disconnect (F6)"),
-            ((438, 8, 310, 36), "Recovery: connect + disarm (F7)"),
+            ((438, 8, 310, 36), "Observe Vehicle State (F7)"),
         ):
             pg.draw.rect(self.screen, (45, 60, 75), rect)
             self.screen.blit(

@@ -143,85 +143,42 @@ def test_route_selection_changes_per_attempt_and_rejects_internet(monkeypatch):
     assert select_address("auto")[0] == "192.168.1.21"
 
 
-def test_recovery_attempt_never_creates_normal_authority_or_video():
+def test_recovery_attempt_fails_closed_without_creating_client():
     clients = []
 
     def create(**kwargs):
-        assert not kwargs["video"]
+        clients.append(kwargs)
+        raise AssertionError("disabled recovery must not create a client")
+
+    manager = connection(create)
+    assert manager.start(recovery=True) is False
+    assert not clients
+    assert not manager.busy
+    assert manager.state == "Not connected"
+    assert "disabled" in manager.error.lower()
+    assert "Observe Vehicle State (F7)" in manager.error
+
+
+def test_observation_only_connects_without_control_or_propulsion():
+    clients = []
+
+    def create(**kwargs):
         client = DoryClient(**kwargs)
-        connect = client.connect
-
-        def armed_connect():
-            connect()
-            client._peer.motor_armed = True
-
-        client.connect = armed_connect
         clients.append(client)
         return client
 
     manager = connection(create)
-    assert manager.start(recovery=True)
-    wait_for(lambda: not manager.busy)
-    assert manager.result["recovery"]["phase"] == "CONFIRMED_DISARMED"
-    assert manager.state == "Recovery/disarm"
-    assert clients[0]._motor is None
+    try:
+        assert manager.start(observation_only=True)
+        wait_for(lambda: manager.session_ready)
+        assert manager.state == "Observing"
+        assert manager.observation_only is True
+        assert clients[0].status.initialization == "NOT_STARTED"
+        assert clients[0]._motor is None
+        assert not clients[0]._peer.motor_frames
+    finally:
+        manager.close()
     assert clients[0].close_report.complete
-    assert len(clients[0]._peer.motor_frames) == 1
-
-    # Closing a completed recovery session transitions cleanly to Not connected
-    # while preserving the recovery outcome for operator review.
-    manager.cancel()
-    assert manager.state == "Not connected"
-    assert manager.result["recovery"]["phase"] == "CONFIRMED_DISARMED"
-    assert not manager.blocked
-
-
-def test_failed_and_pre_disarm_recovery_record_true_outcome():
-    # Case 1: initialize_recovery fails before disarm is ever sent.
-    def create_pre_fail(**kwargs):
-        client = DoryClient(**kwargs)
-        client.initialize_recovery = lambda **kw: (_ for _ in ()).throw(
-            RuntimeError("unsupported armed state")
-        )
-        return client
-
-    manager = connection(create_pre_fail)
-    assert manager.start(recovery=True)
-    wait_for(lambda: not manager.busy)
-    assert manager.state == "Connection failed"
-    assert manager.result["recovery"]["phase"] == "NOT_STARTED"
-    assert clients_closed(manager)
-
-    # Case 2: disarm times out / fails after initialize_recovery succeeds.
-    def create_disarm_fail(**kwargs):
-        client = DoryClient(**kwargs)
-        connect = client.connect
-
-        def armed_connect():
-            connect()
-            client._peer.motor_armed = True
-
-        client.connect = armed_connect
-        init_rec = client.initialize_recovery
-
-        def init_then_fail(**kw):
-            init_rec(**kw)
-
-            def fail_disarm(**dkw):
-                client.recovery._phase = "UNCONFIRMED"
-                raise TimeoutError("recovery disarm unconfirmed")
-
-            client.recovery.disarm = fail_disarm
-
-        client.initialize_recovery = init_then_fail
-        return client
-
-    manager = connection(create_disarm_fail)
-    assert manager.start(recovery=True)
-    wait_for(lambda: not manager.busy)
-    assert manager.state == "Connection failed"
-    assert manager.result["recovery"]["phase"] == "UNCONFIRMED"
-    assert clients_closed(manager)
 
 
 def clients_closed(manager):

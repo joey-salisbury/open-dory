@@ -129,7 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--recovery-only",
         action="store_true",
-        help="explicitly connect and request disarm only; no propulsion authority",
+        help="disabled: automatic disarm recovery is unavailable pending safety validation",
     )
     p.add_argument(
         "--profile",
@@ -256,7 +256,7 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
         window = PilotWindow(args.input, args.controller_index)
         report["controller"] = window.identity
         if not args.monitor_input:
-            connection.start(recovery=args.recovery_only)
+            connection.start(observation_only=False)
         started = time.monotonic()
         while True:
             at = time.monotonic()
@@ -300,9 +300,9 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
                 logic = None
             elif sample.focused and sample.connected and not sample.interrupted:
                 if actions[2] and not previous_actions[2]:
-                    connection.start(recovery=True)
+                    connection.start(observation_only=True)
                 elif actions[0] and not previous_actions[0]:
-                    connection.start(recovery=False)
+                    connection.start(observation_only=False)
             previous_actions = actions
             client, video = connection.client, connection.video
             at = time.monotonic()
@@ -334,14 +334,25 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
                 if logic is not None and video is not None:
                     lines = status_lines(client, logic, video, profile)
                 else:
+                    hb_line = "HEARTBEAT: unavailable (physical vehicle state UNKNOWN)"
+                    if client is not None and client.telemetry.heartbeat is not None:
+                        hb = client.telemetry.heartbeat
+                        hb_val = hb.value
+                        hb_line = (
+                            f"HEARTBEAT: base_mode={hb_val.base_mode} "
+                            f"custom_mode={hb_val.custom_mode} "
+                            f"system_status={hb_val.system_status} "
+                            f"age={hb.age:.2f}s fresh={hb.fresh}"
+                        )
                     lines = [
                         f"CONNECTION: {connection.state}",
                         "NEXT: "
                         + (connection.error or "Please wait; F6 cancels the attempt"),
-                        "Vehicle physical state UNKNOWN; unavailable is not disarmed.",
+                        hb_line,
+                        "Vehicle physical state UNKNOWN; telemetry alone is not physical stopping.",
                         "VIDEO STALE / unavailable; retained image is not live.",
-                        "F5 Retry Connection | F6 Cancel | F7 Connect for disarm only",
-                        "Recovery cannot arm, move, adjust pitch or lighting.",
+                        "F5 Retry Connection | F6 Cancel | F7 Observe Vehicle State (read-only)",
+                        "Observation sends no HTTP or propulsion commands; recovery disarm is disabled.",
                     ]
                 window.draw(
                     video.latest() if logic is not None and video is not None else None,
@@ -379,7 +390,7 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
     shutdown = report.setdefault(
         "shutdown", {"outcome": "not_available", "physical_state": "unknown"}
     )
-    if shutdown["outcome"] in ("unconfirmed", "session_unavailable"):
+    if shutdown["outcome"] in ("unconfirmed", "session_unavailable", "refused"):
         errors.append(
             "disarm unconfirmed; physical vehicle state unknown; operator intervention required"
         )
@@ -401,6 +412,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     """Validate before resources; queue logging so file/console I/O is off input."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.recovery_only:
+        from open_dory.recovery import RECOVERY_DISABLED_REASON
+
+        parser.error(RECOVERY_DISABLED_REASON)
     try:
         if args.controller_index < 0:
             raise ValueError("controller index must be nonnegative")
