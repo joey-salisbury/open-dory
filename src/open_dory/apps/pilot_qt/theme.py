@@ -77,6 +77,24 @@ QFrame#PreparationBanner {{
     border-radius: 10px;
 }}
 
+QFrame#SafetyWarningBox {{
+    background-color: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.78);
+    border-radius: 7px;
+}}
+
+QLabel#SafetyWarningTitle {{
+    color: #FDE68A;
+    font-size: 12px;
+    font-weight: 700;
+}}
+
+QLabel#SafetyWarningBody {{
+    color: #FEF3C7;
+    font-size: 12px;
+    font-weight: 500;
+}}
+
 QFrame#RecBadge {{
     background-color: rgba(153, 27, 27, 232);
     border: 1px solid {STATUS_DANGER};

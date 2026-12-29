@@ -53,10 +53,12 @@ package publication are completed.
 
 - OpenDory is an independent, unofficial SDK; not affiliated with or endorsed by
   CHASING.
-- Normal-operation Windows hardware acceptance does **not** establish the
-  initiating cause of the December 28 connection-loss incident, physical
-  recovery interoperability, HTTP grant exclusivity or release, or physical
-  stopping under communications loss.
+- OpenDory is experimental software. During testing, thrusters remained engaged
+  following an application failure; normal-operation Windows hardware acceptance
+  does **not** establish physical stopping under communications loss, the
+  initiating cause of connection loss, physical recovery interoperability, or
+  HTTP grant exclusivity/release. See
+  [operating limitations](docs/VALIDATION.md#operating-limitations).
 - Local cancellation, centered commands, protocol disarm ACKs, and application
   closure do not guarantee physical stopping or zero thrust.
 - Battery, attitude, depth, pressure, and heading readings remain raw and

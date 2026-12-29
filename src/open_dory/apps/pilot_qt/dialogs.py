@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -110,7 +111,9 @@ class ConnectDialog(QDialog):
 
         self.recovery_radio = QRadioButton("Recovery / disarm only")
         self._mode_group.addButton(self.recovery_radio)
-        recovery_desc = QLabel("One disarm request. Cannot arm or move.")
+        recovery_desc = QLabel(
+            "One disarm request (not physically validated). Cannot arm or move."
+        )
         recovery_desc.setObjectName("SmallLabel")
         recovery_desc.setWordWrap(True)
         recovery_desc.setContentsMargins(25, 0, 0, 2)
@@ -136,8 +139,6 @@ class ConnectDialog(QDialog):
         form.addRow("Startup profile:", self.profile_combo)
         layout.addLayout(form)
 
-        self.manual_radio.toggled.connect(self.profile_combo.setEnabled)
-
         # Collapsible Advanced section (manual bind address override)
         self.advanced_toggle = QPushButton("Advanced ▸")
         self.advanced_toggle.setObjectName("GhostButton")
@@ -161,7 +162,6 @@ class ConnectDialog(QDialog):
         )
         self.telemetry_check.setChecked(enhanced_telemetry)
         adv_layout.addRow(self.telemetry_check)
-        self.manual_radio.toggled.connect(self.telemetry_check.setEnabled)
         note = QLabel(
             "Bind address does not restrict video (SDP uses 0.0.0.0). "
             "Use an isolated network."
@@ -172,6 +172,30 @@ class ConnectDialog(QDialog):
         self.advanced_panel.setVisible(False)
         layout.addWidget(self.advanced_panel)
 
+        # Visually distinct loss-of-communications warning shown before live
+        # propulsion authorization; acknowledging or authorizing does not
+        # eliminate the underlying physical risk.
+        self.manual_warning = QFrame()
+        self.manual_warning.setObjectName("SafetyWarningBox")
+        warning_layout = QVBoxLayout(self.manual_warning)
+        warning_layout.setContentsMargins(12, 10, 12, 10)
+        warning_layout.setSpacing(4)
+        self.manual_warning_title = QLabel("WARNING — Loss of communications")
+        self.manual_warning_title.setObjectName("SafetyWarningTitle")
+        self.manual_warning_label = QLabel(
+            "Thrusters may remain engaged if communications are lost. "
+            "Recovery is experimental. Maintain direct supervision and "
+            "an independent means of intervention."
+        )
+        self.manual_warning_label.setObjectName("SafetyWarningBody")
+        self.manual_warning_label.setWordWrap(True)
+        warning_layout.addWidget(self.manual_warning_title)
+        warning_layout.addWidget(self.manual_warning_label)
+        layout.addWidget(self.manual_warning)
+
+        self.manual_radio.toggled.connect(self._on_manual_mode_toggled)
+        self._on_manual_mode_toggled(self.manual_radio.isChecked())
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -181,6 +205,12 @@ class ConnectDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _on_manual_mode_toggled(self, is_manual: bool) -> None:
+        self.profile_combo.setEnabled(is_manual)
+        self.telemetry_check.setEnabled(is_manual)
+        self.manual_warning.setVisible(is_manual)
+        self.adjustSize()
 
     def _toggle_advanced(self, expanded: bool) -> None:
         self.advanced_toggle.setText("Advanced ▾" if expanded else "Advanced ▸")

@@ -9,6 +9,25 @@ endorsed by CHASING.
 
 ## Pilot your Dory
 
+> **IMPORTANT — Loss of communications**
+>
+> OpenDory is experimental software. During testing, the vehicle's thrusters
+> remained engaged following an application failure.
+>
+> Do not assume that loss of Wi-Fi connectivity, application closure, or an
+> application crash will stop the vehicle.
+>
+> Operate under direct supervision, with people clear of the thrusters and an
+> independently usable means of safely intervening if communications are lost.
+>
+> Keep the official CHASING application available for recovery. OpenDory
+> provides a restricted reconnect-and-disarm mode, but its physical
+> effectiveness has not yet been validated. Do not rely exclusively on either
+> application as an emergency stopping mechanism.
+>
+> See [operating limitations](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations)
+> for full safety qualifications.
+
 ### 1. Install before joining the Dory Wi-Fi
 
 Use **Python 3.12+**. In a terminal, create and activate a virtual environment:
@@ -46,10 +65,10 @@ Connect an SDL-mapped gamepad before launch (Xbox-style labels below), or select
 **Keyboard** in Settings or the connect dialog. There is no silent fallback from
 a selected gamepad.
 
-> **Before enabling hardware:** keep direct supervision and a means of operator
-> intervention. This is not a safety system. Input loss, centered commands and
-> application closure do **not** guarantee physical stopping or disarm. Sensors
-> and battery readings are raw/unvalidated. Read the
+> **Before enabling hardware:** review the
+> [loss-of-communications warning](#pilot-your-dory) above and keep thrusters
+> clear under direct supervision. This is not a safety system; sensors and
+> battery readings are raw/unvalidated. Read the
 > [operating limits](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations).
 
 ### 3. Launch OpenDory Pilot
@@ -210,10 +229,12 @@ operation are not implemented. No other ROV model is currently validated.
 
 ## Operating limits
 
-Telemetry is raw and physically unvalidated. Local cancellation/closure is not a
-guarantee of physical stopping, disarm or remote ownership release. Pitch reset,
-polarity and range, and LED toggling while armed are not fully validated. Use an isolated
-network and direct supervision. [Full limitations](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md).
+Telemetry is raw and physically unvalidated. OpenDory is experimental software:
+loss of communications, local cancellation, application closure, or a crash does
+not guarantee physical stopping, disarm, or remote ownership release. Pitch
+reset, polarity and range, and LED toggling while armed are not fully
+validated. Use an isolated network and direct supervision.
+[Full limitations](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations).
 
 ## Documentation
 

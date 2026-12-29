@@ -1441,3 +1441,67 @@ def test_ui_local_photo_and_video_capture_lifecycle(tmp_path, monkeypatch):
     finally:
         window.close()
         coord.close()
+
+
+def test_connect_dialog_loss_of_comms_warning_and_authorization():
+    app = _qapp()
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    from open_dory.apps.pilot_qt.dialogs import ConnectDialog
+
+    dlg = ConnectDialog(bind_address="192.168.1.40", profile_name="fine")
+    try:
+        dlg.show()
+        app.processEvents()
+
+        # Default selection is Manual piloting; warning must be visible before
+        # authorization is granted, above the Authorize & Connect button.
+        assert dlg.selected_mode() == "udp_manual"
+        assert dlg.manual_warning.objectName() == "SafetyWarningBox"
+        assert dlg.manual_warning.isVisible()
+        warning_text = dlg.manual_warning_label.text()
+        assert (
+            "Thrusters may remain engaged if communications are lost." in warning_text
+        )
+        assert "Recovery is experimental." in warning_text
+        assert "independent means of intervention" in warning_text
+        assert "WARNING" in dlg.manual_warning_title.text()
+
+        button_box = dlg.findChild(QDialogButtonBox)
+        assert button_box is not None
+        ok_btn = button_box.button(QDialogButtonBox.StandardButton.Ok)
+        assert ok_btn is not None
+        assert "Authorize" in ok_btn.text()
+        assert dlg.manual_warning.geometry().bottom() <= button_box.geometry().top()
+
+        # Observation only hides the live-propulsion warning and disables manual
+        # piloting options while remaining distinct.
+        dlg.observe_radio.setChecked(True)
+        app.processEvents()
+        assert dlg.selected_mode() == "udp_observe"
+        assert dlg.manual_warning.isHidden()
+        assert not dlg.profile_combo.isEnabled()
+        assert not dlg.telemetry_check.isEnabled()
+
+        # Recovery / disarm only also hides the manual-propulsion warning and
+        # keeps its authorization mode distinct.
+        dlg.recovery_radio.setChecked(True)
+        app.processEvents()
+        assert dlg.selected_mode() == "udp_recovery"
+        assert dlg.manual_warning.isHidden()
+        assert not dlg.profile_combo.isEnabled()
+        assert not dlg.telemetry_check.isEnabled()
+
+        # Returning to Manual piloting restores warning visibility and controls
+        # without altering selected bind address or profile.
+        dlg.manual_radio.setChecked(True)
+        app.processEvents()
+        assert dlg.selected_mode() == "udp_manual"
+        assert dlg.manual_warning.isVisible()
+        assert dlg.profile_combo.isEnabled()
+        assert dlg.telemetry_check.isEnabled()
+        assert dlg.selected_bind_address() == "192.168.1.40"
+        assert dlg.selected_profile() == "fine"
+        assert dlg.selected_enhanced_telemetry() is True
+    finally:
+        dlg.close()

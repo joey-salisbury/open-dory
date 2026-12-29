@@ -84,18 +84,30 @@ communications loss, or physical recovery interoperability.
 
 ## Operating limitations
 
-- **No physical-stop guarantee:** Local cancellation, centered commands,
-  protocol disarm ACKs, and application closure do **not** guarantee physical
-  stopping, zero thrust, a loss-response bound, or real-time command latency.
-  Closing SDK resources does not disarm or release remote ownership. The pilot
-  attempts a bounded explicit disarm on normal exit or recoverable errors only
-  while session/readiness checks pass; abrupt termination cannot run cleanup
-  handlers.
-- **Connection loss and recovery:** The initiating cause of recurrent connection
-  loss remains unresolved. Restricted recovery (`initialize_recovery()` /
-  **Recovery (F7)**) is **not physically validated**. Do not deliberately
-  interrupt armed communications or attempt an armed recovery handoff outside a
-  separately reviewed safety procedure.
+- **No physical-stop guarantee:** OpenDory is experimental software, not a
+  verified fail-safe mechanism. Local cancellation, centered commands,
+  protocol disarm ACKs, `CONFIRMED_DISARMED`, and application closure or crash
+  do **not** guarantee physical stopping, zero thrust, a loss-response bound, or
+  real-time command latency. Closing SDK resources does not disarm or release
+  remote ownership. The pilot attempts a bounded explicit disarm on normal exit
+  or recoverable errors only while session/readiness checks pass; abrupt
+  termination cannot run cleanup handlers.
+- **Loss of communications and recovery:** During testing, the vehicle's
+  thrusters remained engaged following an application failure (possibly
+  associated with a Wi-Fi interruption). The operator regained control and
+  disarmed using the official CHASING application, but that single intervention
+  does not guarantee recovery under future failure conditions. The initiating
+  cause of connection loss remains unresolved. Restricted reconnect-and-disarm
+  (`initialize_recovery()` / **Recovery (F7)**) is implemented and tested
+  offline, **not** physically validated. Do not rely exclusively on either
+  OpenDory or the official CHASING application as an emergency stopping
+  mechanism. Operate under direct supervision with people clear of the thrusters
+  and an independently usable means of safely intervening if communications are
+  lost, following manufacturer handling guidance (stay within buoy Wi-Fi range,
+  keep the tether free for manual retrieval, and avoid running thrusters out of
+  water). Do not deliberately interrupt armed communications or attempt an armed
+  recovery handoff outside a separately reviewed safety procedure. See
+  [Pilot connection and recovery](PILOT_CONNECTION.md) for session details.
 - **Ownership unestablished:** HTTP control-grant exclusivity, remote ownership
   release, and competing-controller detection remain unestablished. No force
   takeover is implemented.
