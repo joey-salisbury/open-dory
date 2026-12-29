@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from open_dory.apps.pilot_qt.controller import PilotViewState
 from open_dory.apps.pilot_qt.video_widget import (
-    _format_battery,
+    BatteryIndicator,
     _set_property,
     _set_text,
     _status_text_and_tone,
@@ -52,12 +52,8 @@ class HeaderBar(QFrame):
         self.status_pill.setObjectName("StatusPill")
         layout.addWidget(self.status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.battery_label = QLabel("Battery*: —")
-        self.battery_label.setObjectName("MutedLabel")
-        self.battery_label.setToolTip(
-            "Vehicle-reported raw battery value (physically unvalidated)."
-        )
-        layout.addWidget(self.battery_label)
+        self.battery = BatteryIndicator(self)
+        layout.addWidget(self.battery, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.settings_btn = QPushButton("Settings")
         self.settings_btn.setObjectName("GhostButton")
@@ -83,7 +79,7 @@ class HeaderBar(QFrame):
         _set_text(self.status_pill, text)
         _set_property(self.status_pill, "tone", tone)
 
-        _set_text(self.battery_label, f"Battery*: {_format_battery(view)}")
+        self.battery.update_state(view)
 
 
 class ControlDock(QFrame):
@@ -151,11 +147,12 @@ class ControlDock(QFrame):
         self.lights_btn.clicked.connect(self.lights_toggled.emit)
         row.addWidget(self.lights_btn)
 
-        # Commanded pitch indicator + explicit reset
-        self.pitch_reset_btn = QPushButton("Center Pitch Cmd (C)")
+        # Target pitch indicator + explicit reset
+        self.pitch_reset_btn = QPushButton("Target Pitch · Reset")
         self.pitch_reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.pitch_reset_btn.setToolTip(
-            "Center retained pitch command (RS click / C). Not a measured angle."
+            "Reset normalized target pitch command (RS click / C). "
+            "Commanded value, not a measured physical angle."
         )
         self.pitch_reset_btn.clicked.connect(self.pitch_reset_requested.emit)
         row.addWidget(self.pitch_reset_btn)
@@ -205,9 +202,9 @@ class ControlDock(QFrame):
         self.pitch_reset_btn.setEnabled(view.can_reset_pitch)
         if view.commanded_pitch is not None:
             pct = round(view.commanded_pitch * 100)
-            self.pitch_reset_btn.setText(f"Pitch Cmd {pct:+d}% · Reset")
+            self.pitch_reset_btn.setText(f"Target Pitch {pct:+d}% · Reset")
         else:
-            self.pitch_reset_btn.setText("Center Pitch Cmd")
+            self.pitch_reset_btn.setText("Target Pitch · Reset")
 
         self.arm_btn.setEnabled(view.can_arm)
         self.disarm_btn.setEnabled(view.can_disarm)

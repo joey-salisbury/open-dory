@@ -811,8 +811,10 @@ def test_simplified_overlay_fullscreen_hud_and_connect_dialog():
     vp.update_state(hw_view)
     assert vp.fullscreen_pill.mode_badge.isHidden()
     assert "ARMED" in vp.fullscreen_pill.status_label.text()
-    assert "80%" in vp.fullscreen_pill.battery_label.text()
-    assert vp.overlay.pitch_val.text() == "+25% cmd"
+    assert "80%" in vp.fullscreen_pill.battery.label.text()
+    assert vp.overlay._pitch_key.text() == "Target Pitch"
+    assert vp.overlay.pitch_val.text() == "+25%"
+    assert "not a measured physical angle" in vp.overlay._pitch_key.toolTip()
     assert not hasattr(vp.overlay, "pitch_ch_val")
     assert not hasattr(vp.overlay, "vid_val")
 
@@ -1039,3 +1041,154 @@ def test_observation_only_never_configures_telemetry(tmp_path):
         assert not coord.current_view.controls_enabled
     finally:
         coord.close()
+
+
+def test_progressive_video_loading_states_and_cancel():
+    _qapp()
+    from PySide6.QtGui import QImage
+
+    from open_dory.apps.pilot_qt.controller import PilotViewState
+    from open_dory.apps.pilot_qt.video_widget import VideoViewport
+    from open_dory.apps.pilot_qt.widgets import ControlDock
+
+    vp = VideoViewport()
+    dock = ControlDock()
+    vp.resize(1100, 650)
+
+    # Before first frame: StateCard is visible, PrepBanner is hidden.
+    req_view = PilotViewState(
+        connection_state="Requesting telemetry",
+        session_mode="manual",
+        telemetry_init_status="requesting",
+        can_cancel=True,
+        can_connect=False,
+        controls_enabled=False,
+        can_arm=False,
+        video_stale=True,
+    )
+    vp.update_state(req_view)
+    dock.update_state(req_view)
+    assert not vp.state_card.isHidden()
+    assert vp.prep_banner.isHidden()
+    assert not dock.arm_btn.isEnabled()
+    assert "Target Pitch" in dock.pitch_reset_btn.text()
+
+    # Once a live frame arrives during Requesting telemetry, show video unobscured!
+    img = QImage(320, 180, QImage.Format.Format_RGB32)
+    img.fill(0xFF102030)
+    live_req = PilotViewState(
+        **{**req_view.__dict__, "video_age": 0.05, "video_stale": False}
+    )
+    vp.update_state(live_req)
+    vp.set_frame(img)
+    assert vp.state_card.isHidden()
+    assert not vp.prep_banner.isHidden()
+    assert "Loading telemetry" in vp.prep_banner.label.text()
+    assert vp.canvas._dimmed is False
+    assert vp.overlay.batt_val.text() == "Loading…"
+    assert vp.overlay.press_val.text() == "Loading…"
+    assert not vp.prep_banner.cancel_btn.isHidden()
+
+    # Clicking cancel emits cancel_requested.
+    cancelled = []
+    vp.cancel_requested.connect(lambda: cancelled.append(True))
+    vp.prep_banner.cancel_btn.click()
+    assert cancelled == [True]
+
+    # Connection failure restores StateCard and dims retained imagery.
+    vp.update_state(
+        PilotViewState(
+            connection_state="Connection failed",
+            session_mode="manual",
+            error_detail="lost link",
+            can_connect=True,
+            can_retry=True,
+            can_recover=True,
+        )
+    )
+    assert not vp.state_card.isHidden()
+    assert vp.prep_banner.isHidden()
+    assert vp.canvas._dimmed is True
+
+    dock.close()
+    vp.close()
+
+
+def test_battery_indicator_states_and_provenance_tooltip():
+    _qapp()
+    from open_dory.apps.pilot_qt.controller import PilotViewState
+    from open_dory.apps.pilot_qt.video_widget import BatteryIndicator
+
+    ind = BatteryIndicator()
+
+    # Unavailable
+    ind.update_state(PilotViewState())
+    assert ind.label.text() == "—"
+    assert "No battery telemetry" in ind.toolTip()
+
+    # Loading
+    ind.update_state(
+        PilotViewState(
+            connection_state="Requesting telemetry",
+            telemetry_init_status="requesting",
+        )
+    )
+    assert ind.label.text() == "Loading…"
+    assert "Loading" in ind.toolTip()
+
+    # Live reading with voltage and source
+    ind.update_state(
+        PilotViewState(
+            connection_state="Ready/disarmed",
+            simulated=False,
+            battery_remaining=64,
+            battery_voltage_mv=11850,
+            battery_source="BATTERY_STATUS",
+            battery_age=0.4,
+            battery_fresh=True,
+        )
+    )
+    assert ind.label.text() == "64%*"
+    tip = ind.toolTip()
+    assert "11.85 V" in tip and "BATTERY_STATUS" in tip and "unvalidated" in tip
+    assert "SIMULATED" not in tip
+
+    # Simulated reading is unmistakably marked synthetic in tooltip
+    ind.update_state(
+        PilotViewState(
+            connection_state="Ready/disarmed",
+            simulated=True,
+            battery_remaining=80,
+            battery_voltage_mv=12000,
+            battery_source="BATTERY_STATUS",
+            battery_age=0.2,
+            battery_fresh=True,
+        )
+    )
+    assert "SIMULATED" in ind.toolTip()
+
+    # Stale reading clearly marked
+    ind.update_state(
+        PilotViewState(
+            connection_state="Ready/disarmed",
+            battery_remaining=52,
+            battery_source="SYS_STATUS",
+            battery_age=12.0,
+            battery_fresh=False,
+        )
+    )
+    assert "stale" in ind.label.text()
+    assert "stale" in ind.toolTip()
+
+    # Voltage-only
+    ind.update_state(
+        PilotViewState(
+            connection_state="Ready/disarmed",
+            battery_remaining=None,
+            battery_voltage_mv=11900,
+            battery_source="SYS_STATUS",
+            battery_fresh=True,
+        )
+    )
+    assert ind.label.text() == "11.9V*"
+    ind.close()

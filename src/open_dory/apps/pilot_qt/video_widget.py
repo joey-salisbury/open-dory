@@ -40,6 +40,149 @@ def _set_btn_text(button: QPushButton, text: str) -> None:
         button.setText(text)
 
 
+def _is_loading_telemetry(view: PilotViewState) -> bool:
+    return view.telemetry_init_status == "requesting" or view.connection_state in (
+        "Initializing",
+        "Requesting telemetry",
+    )
+
+
+def _format_battery_tooltip(view: PilotViewState) -> str:
+    """Detailed provenance tooltip for the compact battery indicator."""
+    if view.battery_remaining is None and view.battery_voltage_mv is None:
+        if _is_loading_telemetry(view):
+            return "Loading battery telemetry… (raw, unvalidated)"
+        if view.battery_invalid_fields:
+            return (
+                f"Battery reading invalid ({', '.join(view.battery_invalid_fields)}). "
+                "Source: " + view.battery_source
+            )
+        return "No battery telemetry received."
+    parts: list[str] = []
+    if view.simulated:
+        parts.append("SIMULATED / synthetic reading")
+    if view.battery_remaining is not None:
+        parts.append(f"Reported: {view.battery_remaining}%")
+    if view.battery_voltage_mv is not None:
+        parts.append(f"Voltage: {view.battery_voltage_mv / 1000:.2f} V")
+    if view.battery_source and view.battery_source != "none":
+        parts.append(f"Source: {view.battery_source}")
+    if view.battery_age is not None:
+        freshness = "fresh" if view.battery_fresh else "stale"
+        parts.append(f"Age: {view.battery_age:.1f}s ({freshness})")
+    if view.battery_invalid_fields:
+        parts.append(f"Invalid fields: {', '.join(view.battery_invalid_fields)}")
+    parts.append("Raw, physically unvalidated reading.")
+    return "\n".join(parts)
+
+
+class _BatteryGlyph(QWidget):
+    """Minimal horizontal battery outline with terminal nub."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._percent: Optional[int] = None
+        self._stale = False
+        self._loading = False
+        self.setFixedSize(26, 13)
+
+    def set_state(self, percent: Optional[int], *, stale: bool, loading: bool) -> None:
+        if self._percent != percent or self._stale != stale or self._loading != loading:
+            self._percent = percent
+            self._stale = stale
+            self._loading = loading
+            self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        body = QRectF(0.75, 1.0, 21.0, 11.0)
+        outline_color = QColor(
+            "#38BDF8"
+            if self._loading
+            else (
+                "#F59E0B"
+                if self._stale
+                else ("#64748B" if self._percent is None else "#98A6B5")
+            )
+        )
+        painter.setPen(QPen(outline_color, 1.25))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(body, 2.2, 2.2)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(outline_color)
+        painter.drawRoundedRect(QRectF(22.6, 4.0, 2.4, 5.0), 1.0, 1.0)
+
+        if self._percent is not None:
+            clamped = max(0.0, min(100.0, float(self._percent)))
+            if clamped > 0:
+                fill_color = QColor(
+                    "#F59E0B"
+                    if self._stale
+                    else (
+                        "#EF4444"
+                        if clamped <= 10
+                        else ("#F59E0B" if clamped <= 25 else "#2EC4B6")
+                    )
+                )
+                painter.setBrush(fill_color)
+                inner_w = 17.0 * (clamped / 100.0)
+                painter.drawRoundedRect(
+                    QRectF(2.75, 3.0, max(2.0, inner_w), 7.0), 1.2, 1.2
+                )
+        elif self._loading:
+            painter.setBrush(QColor(56, 189, 248, 120))
+            painter.drawRoundedRect(QRectF(2.75, 3.0, 8.5, 7.0), 1.2, 1.2)
+        painter.end()
+
+
+class BatteryIndicator(QWidget):
+    """Compact conventional battery icon + percentage with provenance tooltip."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self._icon = _BatteryGlyph(self)
+        layout.addWidget(self._icon, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.label = QLabel("—")
+        self.label.setObjectName("MutedLabel")
+        layout.addWidget(self.label, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+    def update_state(self, view: PilotViewState) -> None:
+        loading = (
+            _is_loading_telemetry(view)
+            and view.battery_remaining is None
+            and view.battery_voltage_mv is None
+        )
+        pct = view.battery_remaining
+        stale = pct is not None and not view.battery_fresh
+        self._icon.set_state(pct, stale=stale, loading=loading)
+
+        if pct is not None:
+            suffix = "* (stale)" if stale else "*"
+            _set_text(self.label, f"{pct}%{suffix}")
+            color = "#FCD34D" if (stale or pct <= 25) else "#E8EEF4"
+            if pct <= 10 and not stale:
+                color = "#FCA5A5"
+        elif loading:
+            _set_text(self.label, "Loading…")
+            color = "#7DD3FC"
+        elif view.battery_voltage_mv is not None:
+            _set_text(self.label, f"{view.battery_voltage_mv / 1000:.1f}V*")
+            color = "#98A6B5"
+        else:
+            _set_text(self.label, "—")
+            color = "#98A6B5"
+        self.label.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 500;")
+        self.setToolTip(_format_battery_tooltip(view))
+
+
 def _format_battery(view: PilotViewState) -> str:
     if view.battery_remaining is not None:
         freshness = "" if view.battery_fresh else " (stale)"
@@ -190,7 +333,7 @@ class TelemetryOverlay(QFrame):
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(3)
+        grid.setVerticalSpacing(5)
         layout.addLayout(grid)
 
         def row(r: int, name: str) -> tuple[QLabel, QLabel]:
@@ -202,15 +345,26 @@ class TelemetryOverlay(QFrame):
             grid.addWidget(v, r, 1, Qt.AlignmentFlag.AlignRight)
             return k, v
 
-        self._pitch_key, self.pitch_val = row(0, "Pitch (cmd)")
+        self._pitch_key, self.pitch_val = row(0, "Target Pitch")
+        self._pitch_key.setToolTip(
+            "Normalized commanded pitch target (-100% to +100%), "
+            "not a measured physical angle."
+        )
+        self.pitch_val.setToolTip(
+            "Normalized commanded pitch target (-100% to +100%), "
+            "not a measured physical angle."
+        )
         self.pitch_bar = PitchBar()
+        self.pitch_bar.setToolTip(
+            "Centered target pitch command (-100% to +100%), not measured angle."
+        )
         grid.addWidget(self.pitch_bar, 1, 0, 1, 2, Qt.AlignmentFlag.AlignRight)
         self._batt_key, self.batt_val = row(2, "Battery*")
         self._press_key, self.press_val = row(3, "Pressure*")
         self._att_key, self.att_val = row(4, "Attitude*")
         self._hdg_key, self.hdg_val = row(5, "Heading*")
 
-        self.note = QLabel("*Cmd ≠ angle; sensors unvalidated.")
+        self.note = QLabel("*Unvalidated raw data. Target ≠ angle.")
         self.note.setObjectName("SmallLabel")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
@@ -234,41 +388,40 @@ class TelemetryOverlay(QFrame):
 
     def update_state(self, view: PilotViewState) -> None:
         """Update simplified labels; raw channels/counters live in Diagnostics."""
+        loading = _is_loading_telemetry(view)
         if view.commanded_pitch is not None:
             pct = round(view.commanded_pitch * 100)
-            _set_text(self.pitch_val, f"{pct:+d}% cmd")
+            _set_text(self.pitch_val, f"{pct:+d}%")
             self.pitch_bar.set_value(view.commanded_pitch)
         else:
-            _set_text(self.pitch_val, "—")
+            _set_text(self.pitch_val, "Preparing…" if loading else "—")
             self.pitch_bar.set_value(None)
 
-        batt_text = (
-            _format_battery(view)
-            if (
-                view.battery_remaining is not None
-                or view.battery_voltage_mv is not None
-            )
-            else "No telemetry"
-        )
+        if view.battery_remaining is not None or view.battery_voltage_mv is not None:
+            batt_text = _format_battery(view)
+        else:
+            batt_text = "Loading…" if loading else "No telemetry"
         _set_text(self.batt_val, batt_text)
+        self.batt_val.setToolTip(_format_battery_tooltip(view))
 
+        absent = "Loading…" if loading else "No telemetry"
         if view.pressure_abs is not None:
             st = "" if view.pressure_fresh else " stale"
             _set_text(self.press_val, f"{view.pressure_abs:.1f} raw{st}")
         else:
-            _set_text(self.press_val, "No telemetry")
+            _set_text(self.press_val, absent)
 
         if view.attitude_raw is not None:
             r, p, y = view.attitude_raw
             st = "" if view.attitude_fresh else " stale"
             _set_text(self.att_val, f"{r:.2f}/{p:.2f}/{y:.2f}{st}")
         else:
-            _set_text(self.att_val, "No telemetry")
+            _set_text(self.att_val, absent)
 
         if view.heading_raw is not None:
             _set_text(self.hdg_val, f"{view.heading_raw} raw")
         else:
-            _set_text(self.hdg_val, "No telemetry")
+            _set_text(self.hdg_val, absent)
         self.adjustSize()
 
 
@@ -523,6 +676,54 @@ class TransientHudToast(QFrame):
             self.hide()
 
 
+class PreparationBanner(QFrame):
+    """Non-obscuring top pill shown over live video during initialization/telemetry."""
+
+    cancel_requested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("PreparationBanner")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(12, 5, 8, 5)
+        layout.setSpacing(10)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedWidth(54)
+        self.progress.setFixedHeight(5)
+        layout.addWidget(self.progress, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.label = QLabel("Preparing session…")
+        self.label.setStyleSheet("color: #7DD3FC; font-size: 12px; font-weight: 600;")
+        layout.addWidget(self.label, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.cancel_btn = QPushButton("Cancel (F6)")
+        self.cancel_btn.setObjectName("GhostButton")
+        self.cancel_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.cancel_btn.clicked.connect(self.cancel_requested.emit)
+        layout.addWidget(self.cancel_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+    def update_state(self, view: PilotViewState) -> None:
+        if view.connection_state == "Requesting telemetry":
+            _set_text(self.label, "Loading telemetry…")
+            self.setToolTip(
+                "Requesting vehicle telemetry before starting manual controls "
+                "(may take ~30 s on hardware). Live video stays active."
+            )
+        elif view.connection_state == "Initializing":
+            _set_text(self.label, "Initializing controls…")
+            self.setToolTip(
+                "Completing control initialization before enabling arming. "
+                "Live video stays active."
+            )
+        else:
+            _set_text(self.label, f"{view.connection_state}…")
+        self.cancel_btn.setEnabled(view.can_cancel)
+        self.adjustSize()
+
+
 class FullscreenStatusPill(QFrame):
     """Compact always-visible status bar retained in fullscreen."""
 
@@ -543,9 +744,8 @@ class FullscreenStatusPill(QFrame):
         self.status_label.setObjectName("StatusPill")
         layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.battery_label = QLabel("Batt: —")
-        self.battery_label.setObjectName("MutedLabel")
-        layout.addWidget(self.battery_label, alignment=Qt.AlignmentFlag.AlignVCenter)
+        self.battery = BatteryIndicator(self)
+        layout.addWidget(self.battery, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.exit_btn = QPushButton("Exit (F11)")
         self.exit_btn.setObjectName("GhostButton")
@@ -578,15 +778,7 @@ class FullscreenStatusPill(QFrame):
             _set_property(self.mode_badge, "mode", "offline")
             self.mode_badge.setVisible(True)
 
-        batt_text = (
-            _format_battery(view)
-            if (
-                view.battery_remaining is not None
-                or view.battery_voltage_mv is not None
-            )
-            else "—"
-        )
-        _set_text(self.battery_label, f"Batt*: {batt_text}")
+        self.battery.update_state(view)
         self.adjustSize()
 
 
@@ -606,6 +798,7 @@ class VideoViewport(QWidget):
         self._overlay_enabled = True
         self._fullscreen = False
         self._session_active = False
+        self._last_view: Optional[PilotViewState] = None
 
         self.canvas = VideoCanvas(self)
         self.canvas.double_clicked.connect(self.toggle_fullscreen.emit)
@@ -617,6 +810,10 @@ class VideoViewport(QWidget):
         self.state_card.retry_requested.connect(self.retry_requested.emit)
         self.state_card.cancel_requested.connect(self.cancel_requested.emit)
         self.state_card.recovery_requested.connect(self.recovery_requested.emit)
+
+        self.prep_banner = PreparationBanner(self)
+        self.prep_banner.cancel_requested.connect(self.cancel_requested.emit)
+        self.prep_banner.hide()
 
         self.fullscreen_pill = FullscreenStatusPill(self)
         self.fullscreen_pill.exit_fullscreen.connect(self.toggle_fullscreen.emit)
@@ -705,28 +902,39 @@ class VideoViewport(QWidget):
         self._reposition()
 
     def set_frame(self, image: Optional[QImage]) -> None:
-        """Display a new decoded video frame."""
+        """Display a new decoded video frame, revealing progressive video immediately."""
+        had_frame = self.canvas.has_frame()
         self.canvas.set_frame(image)
+        if not had_frame and self.canvas.has_frame() and self._last_view is not None:
+            self.update_state(self._last_view)
 
     def clear_frame(self) -> None:
         """Clear any retained frame when returning to an empty disconnected state."""
         self.canvas.set_frame(None)
 
     def update_state(self, view: PilotViewState) -> None:
-        """Synchronize state card, stale banner, overlay, and fullscreen pill."""
+        """Synchronize state card, prep banner, stale banner, overlay, and fullscreen pill."""
+        self._last_view = view
         state = view.connection_state
         live_session = state in ("Ready/disarmed", "Armed", "Observing")
-        self._session_active = live_session
+        preparing = state in ("Initializing", "Requesting telemetry")
+        has_frame = self.canvas.has_frame()
+        progressive_video = preparing and has_frame and not view.unconfirmed_disarm
+        self._session_active = live_session or progressive_video
 
         self.state_card.update_state(view)
+        self.prep_banner.update_state(view)
         self.overlay.update_state(view)
         self.fullscreen_pill.update_state(view)
 
-        show_card = not live_session or view.unconfirmed_disarm
+        show_card = (
+            not live_session and not progressive_video
+        ) or view.unconfirmed_disarm
         self.state_card.setVisible(show_card)
+        self.prep_banner.setVisible(progressive_video)
 
-        show_stale = (live_session and view.video_stale) or (
-            self.canvas.has_frame() and not live_session
+        show_stale = ((live_session or progressive_video) and view.video_stale) or (
+            has_frame and not live_session and not progressive_video
         )
         if view.video_error:
             self.stale_banner.setText(f"▲ VIDEO UNAVAILABLE — {view.video_error}")
@@ -789,9 +997,15 @@ class VideoViewport(QWidget):
         self.overlay.setVisible(self._session_active and self._overlay_enabled)
         self.overlay.move(14, top_offset)
 
-        self.stale_banner.move(
-            max(12, (w - self.stale_banner.width()) // 2), top_offset
-        )
+        banner_y = top_offset
+        if self.prep_banner.isVisible():
+            self.prep_banner.adjustSize()
+            self.prep_banner.move(
+                max(12, (w - self.prep_banner.width()) // 2), banner_y
+            )
+            banner_y += self.prep_banner.height() + 8
+
+        self.stale_banner.move(max(12, (w - self.stale_banner.width()) // 2), banner_y)
 
         self.toast.adjustSize()
         self.toast.move(

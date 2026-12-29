@@ -71,6 +71,12 @@ QFrame#FullscreenPill {{
     border-radius: 14px;
 }}
 
+QFrame#PreparationBanner {{
+    background-color: rgba(11, 15, 20, 222);
+    border: 1px solid rgba(34, 184, 207, 150);
+    border-radius: 10px;
+}}
+
 QFrame#StateCard {{
     background-color: rgba(18, 24, 32, 232);
     border: 1px solid {BORDER_STRONG};
