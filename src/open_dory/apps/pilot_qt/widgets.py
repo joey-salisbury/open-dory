@@ -314,12 +314,17 @@ class FooterBar(QFrame):
 
         self.retry_btn.setVisible(view.can_retry)
         self.cancel_btn.setVisible(view.can_cancel)
-        self.cancel_btn.setText(
-            "Cancel (F6)"
-            if view.connection_state
-            in ("Connecting", "Initializing", "Requesting telemetry")
-            else "Disconnect (F6)"
-        )
+        if view.connection_state in (
+            "Connecting",
+            "Initializing",
+            "Requesting telemetry",
+        ) or (view.connection_state == "Recovery/disarm" and view.busy):
+            cancel_label = "Cancel (F6)"
+        elif view.connection_state == "Recovery/disarm":
+            cancel_label = "Close Recovery (F6)"
+        else:
+            cancel_label = "Disconnect (F6)"
+        self.cancel_btn.setText(cancel_label)
         self.recovery_btn.setEnabled(view.can_recover)
         self.capture_error_btn.setVisible(bool(view.recording_error))
 

@@ -669,13 +669,14 @@ class SessionCoordinator(QObject):
         )
 
     def retry(self) -> bool:
-        """Explicitly retry the last selected mode after previous teardown."""
-        if self._last_mode is None:
+        """Explicitly retry the last selected mode after previous teardown.
+
+        Never silently escalates a disarm-only recovery session into manual
+        piloting; use Connect to Dory or start_session() to explicitly authorize
+        a new normal session.
+        """
+        if self._last_mode is None or self._last_mode == "udp_recovery":
             return False
-        if self._last_mode == "udp_recovery":
-            return self.start_session(
-                "udp_manual", bind_address=self._last_bind_address
-            )
         return self.start_session(self._last_mode, bind_address=self._last_bind_address)
 
     def capture_directory(self) -> Path:
@@ -1258,9 +1259,17 @@ class SessionCoordinator(QObject):
 
         logic = self._logic
         can_connect = not busy and not blocked
-        can_cancel = busy or conn.session_ready
+        can_cancel = (
+            busy
+            or conn.session_ready
+            or (conn.state == "Recovery/disarm" and not blocked)
+        )
         can_retry = (
-            self._has_attempted and not busy and not blocked and not conn.session_ready
+            self._has_attempted
+            and self._last_mode != "udp_recovery"
+            and not busy
+            and not blocked
+            and not conn.session_ready
         )
         can_recover = not busy and not blocked
 
@@ -1373,32 +1382,76 @@ class SessionCoordinator(QObject):
                 last_capture_path=cap_path,
             )
 
-        status_msg = conn.error or (
-            "Observing live video and raw telemetry (read-only; controls disabled)."
-            if conn.observation_only and conn.session_ready
-            else (
-                "Connecting to vehicle..."
-                if conn.state == "Connecting"
+        if conn.state == "Recovery/disarm":
+            if busy:
+                status_msg = (
+                    "Running restricted disarm-only recovery (cannot arm or move)..."
+                )
+            elif recovery_outcome.upper() == "CONFIRMED_DISARMED":
+                status_msg = (
+                    "Protocol disarm confirmed (not independent physical-stop "
+                    "confirmation). Open Connect to Dory to authorize a fresh "
+                    "normal session, or close recovery."
+                )
+            else:
+                status_msg = (
+                    conn.error
+                    or "Recovery session finished; physical vehicle state unknown."
+                )
+        elif (
+            conn.state == "Not connected"
+            and session_mode == "recovery"
+            and recovery_outcome
+        ):
+            if recovery_outcome.upper() == "CONFIRMED_DISARMED":
+                status_msg = (
+                    "Last recovery result: CONFIRMED_DISARMED (protocol disarm only; "
+                    "physical stopping is not independently confirmed). Open Connect "
+                    "to Dory to authorize a fresh normal session, or Start Simulation."
+                )
+            elif recovery_outcome.upper() == "NOT_STARTED":
+                status_msg = (
+                    "Last recovery result: disarm was not sent. "
+                    "Physical vehicle state unknown."
+                )
+            else:
+                status_msg = (
+                    f"Last recovery result: {recovery_outcome}. "
+                    "Physical vehicle state unknown; operator intervention required."
+                )
+        else:
+            status_msg = conn.error or (
+                "Observing live video and raw telemetry (read-only; controls disabled)."
+                if conn.observation_only and conn.session_ready
                 else (
-                    "Initializing session..."
-                    if conn.state == "Initializing"
+                    "Connecting to vehicle..."
+                    if conn.state == "Connecting"
                     else (
-                        "Configuring telemetry streams (may take ~30 s if not already active)..."
-                        if conn.state == "Requesting telemetry"
+                        "Initializing session..."
+                        if conn.state == "Initializing"
                         else (
-                            "Running restricted disarm-only recovery..."
-                            if conn.recovery
+                            "Configuring telemetry streams (may take ~30 s if not already active)..."
+                            if conn.state == "Requesting telemetry"
                             else "Vehicle state unknown; unavailable is not disarmed."
                         )
                     )
                 )
             )
-        )
         if unconfirmed_disarm and "unconfirmed" not in status_msg.lower():
-            status_msg = (
-                "Disarm unconfirmed; physical vehicle state unknown. "
-                "Operator intervention required."
-            )
+            if (
+                session_mode == "recovery"
+                and recovery_outcome.upper() == "NOT_STARTED"
+                and conn.error
+            ):
+                status_msg = (
+                    f"Recovery failed before disarm was sent: {conn.error} "
+                    "Physical vehicle state unknown."
+                )
+            else:
+                status_msg = (
+                    "Disarm unconfirmed; physical vehicle state unknown. "
+                    "Operator intervention required."
+                )
         return PilotViewState(
             connection_state=conn.state,
             session_mode=session_mode,

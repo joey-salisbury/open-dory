@@ -5,11 +5,17 @@ with `opendory-pilot-qt` retained as a compatibility alias. The earlier SDL
 application remains available as `opendory-pilot-legacy` (`open-dory[video,piloting]`)
 for troubleshooting and regression testing.
 
-> **Qualification status:** During testing, thrusters remained engaged following
-> an application failure. Recovery interoperability (`initialize_recovery()` and
-> **Recovery (F7)**) is **not physically validated**, HTTP control-grant
-> exclusivity and remote ownership release remain unestablished, and the
-> initiating cause of connection loss remains unresolved. See
+> **Qualification status:** During testing, thrusters remained engaged when
+> Wi-Fi was disconnected during armed operation and following an earlier
+> application failure. In one tested Wi-Fi-loss scenario (R4), OpenDory's
+> restricted recovery (`initialize_recovery()` / **Recovery (F7)**) successfully
+> disarmed the vehicle with operator-confirmed physical stopping after Wi-Fi
+> returned; in a separate test (R5), thrusters stopped automatically after
+> Pilot termination without claiming universal crash-stop behavior. Official
+> CHASING app fallback was demonstrated in earlier testing. Recovery is **not**
+> guaranteed, HTTP control-grant exclusivity and remote ownership release
+> remain unestablished, and the initiating cause of the earlier connection loss
+> remains unresolved. See
 > [operating limitations](VALIDATION.md#operating-limitations).
 
 ## Starting and authorizing a session
@@ -59,13 +65,24 @@ background worker outside the GUI/SDL event loop.
 
 | Action | Shortcut | Behavior |
 |---|---|---|
-| **Retry Connection** | `F5` | Start one new explicit session after prior teardown finishes; retrying after a recovery session starts a new normal manual session |
-| **Cancel / Disconnect** | `F6` | Cancel an in-flight attempt, or disconnect a healthy session (attempting bounded normal disarm when healthy) |
+| **Retry Connection** | `F5` | Start one new explicit session after prior teardown finishes; does not silently escalate a recovery session into manual piloting |
+| **Cancel / Disconnect** | `F6` | Cancel an in-flight attempt, disconnect a healthy session (attempting bounded normal disarm when healthy), or close a completed recovery summary back to `Not connected` |
 | **Recovery: connect + disarm** | `F7` | Start a restricted disarm-only recovery session using the current bind address |
 
 Key lifecycle states include `Not connected`, `Connecting`, `Initializing`,
 `Requesting telemetry`, `Observing`, `Ready/disarmed`, `Armed`, `Connection lost`,
 `Recovery/disarm`, and `Connection failed`.
+
+- When a restricted recovery session completes with `CONFIRMED_DISARMED`, Pilot
+  displays **Protocol disarm confirmed** along with **Connect to Dory** (to
+  explicitly authorize a fresh normal session with the loss-of-communications
+  warning), **Start Simulation**, and **Close Recovery (F6)** (which returns to
+  `Not connected` while retaining the last recovery result). No restart is
+  required.
+- If recovery fails before disarm is sent (`NOT_STARTED`) or fails to confirm
+  disarm (`UNCONFIRMED`), Pilot reports the outcome honestly and warns that
+  physical vehicle state is **UNKNOWN**. **Retry (F5)** never silently promotes
+  a recovery session into manual piloting.
 
 - Unavailable or stale vehicle state is never displayed as confirmed disarmed.
 - If video stops updating for more than 3 seconds or a session fails, retained
@@ -161,14 +178,18 @@ It does not run the normal version/warm-up sequence or create a motor runtime.
 See [operating limitations](VALIDATION.md#operating-limitations) for the
 authoritative summary. Key session-level qualifications:
 
-- **Physical recovery is unvalidated:** Neither `Recovery (F7)` nor
-  `initialize_recovery()` has been physically validated on hardware. Do not rely
-  exclusively on either OpenDory or the official CHASING application as an
-  emergency stopping mechanism.
+- **Recovery is not guaranteed:** OpenDory's restricted recovery
+  (`Recovery (F7)` / `initialize_recovery()`) successfully disarmed and stopped
+  the vehicle in one tested Wi-Fi-loss scenario (R4) after connectivity
+  returned, and official CHASING app fallback was demonstrated in earlier
+  testing (R6). Neither guarantees recovery under future failure conditions. Do
+  not rely exclusively on either OpenDory or the official CHASING application
+  as an emergency stopping mechanism.
 - **Disarm and cleanup are not physical stopping:** Protocol disarm ACKs,
   `CONFIRMED_DISARMED`, centered commands, and local closure do not prove zero
-  thrust or physical cessation; a prior successful official-app intervention
-  does not guarantee future recovery.
+  thrust or physical cessation. Although thrusters automatically stopped in one
+  Pilot termination test (R5), that single observation does not establish
+  universal crash-stop behavior.
 - **Ownership is unestablished:** HTTP grant exclusivity, remote ownership
   release, and competing-controller behavior remain unresolved. No force
   takeover, ownership renewal, or calibration is implemented.

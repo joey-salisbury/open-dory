@@ -112,7 +112,7 @@ class ConnectDialog(QDialog):
         self.recovery_radio = QRadioButton("Recovery / disarm only")
         self._mode_group.addButton(self.recovery_radio)
         recovery_desc = QLabel(
-            "One disarm request (not physically validated). Cannot arm or move."
+            "One disarm request (recovery not guaranteed). Cannot arm or move."
         )
         recovery_desc.setObjectName("SmallLabel")
         recovery_desc.setWordWrap(True)

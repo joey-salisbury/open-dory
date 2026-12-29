@@ -227,6 +227,8 @@ def _status_text_and_tone(view: PilotViewState) -> tuple[str, str]:
     if state in ("Connecting", "Initializing", "Requesting telemetry"):
         return f"◌ {state}", "info"
     if state == "Recovery/disarm":
+        if not view.busy and view.recovery_outcome.upper() == "CONFIRMED_DISARMED":
+            return "● Recovery Disarm Confirmed", "ready"
         return "▲ Recovery / Disarm", "armed"
     if state in ("Connection lost", "Connection failed"):
         return f"✕ {state}", "danger"
@@ -457,8 +459,9 @@ class StateCard(QFrame):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("StateCard")
-        self.setMaximumWidth(560)
+        self.setMaximumWidth(620)
         self.setMinimumWidth(400)
+        self._last_render_key: Optional[tuple[object, ...]] = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(28, 24, 28, 24)
@@ -535,9 +538,19 @@ class StateCard(QFrame):
         self.footnote.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.footnote)
 
-    def update_state(self, view: PilotViewState) -> None:
-        """Configure card messaging and actions without hide/show click flicker."""
+    def update_state(self, view: PilotViewState) -> bool:
+        """Configure card messaging and actions without hide/show click flicker.
+
+        Returns True when visible card content or button state changed.
+        """
         state = view.connection_state
+        recovery_upper = view.recovery_outcome.upper()
+        is_recovery = view.session_mode == "recovery"
+        recovery_complete = (
+            state == "Recovery/disarm"
+            and not view.busy
+            and recovery_upper == "CONFIRMED_DISARMED"
+        )
         show_progress = False
         show_warning = False
         show_connect = False
@@ -547,6 +560,7 @@ class StateCard(QFrame):
         show_recovery = False
         connect_text = "Connect to Dory"
         cancel_text = "Cancel (F6)"
+        cancel_enabled = view.can_cancel
         warning_text = ""
 
         if view.cleanup_blocked:
@@ -573,38 +587,100 @@ class StateCard(QFrame):
         elif (
             state in ("Connection lost", "Connection failed") or view.unconfirmed_disarm
         ):
-            eyebrow = "LINK UNAVAILABLE"
-            title = "Unconfirmed disarm" if view.unconfirmed_disarm else state
-            body = view.error_detail or view.status_message
-            warning_text = (
-                "Vehicle physical state UNKNOWN — unavailable is not disarmed."
-            )
+            eyebrow = "RECOVERY UNCONFIRMED" if is_recovery else "LINK UNAVAILABLE"
+            if is_recovery and recovery_upper == "NOT_STARTED":
+                title = "Recovery failed"
+                body = (
+                    f"Disarm was not sent. {view.error_detail or view.status_message}"
+                )
+                warning_text = (
+                    "Vehicle physical state UNKNOWN — unavailable is not disarmed."
+                )
+            elif view.unconfirmed_disarm:
+                title = "Unconfirmed disarm"
+                body = view.error_detail or view.status_message
+                warning_text = (
+                    "Vehicle physical state UNKNOWN — recovery did not confirm disarm."
+                    if is_recovery
+                    else "Vehicle physical state UNKNOWN — unavailable is not disarmed."
+                )
+            else:
+                title = state
+                body = view.error_detail or view.status_message
+                warning_text = (
+                    "Vehicle physical state UNKNOWN — unavailable is not disarmed."
+                )
             show_warning = True
-            show_retry = True
+            show_retry = view.can_retry
             show_connect = True
             connect_text = "Options…"
             show_simulate = True
             show_recovery = True
             footnote = (
-                "Recovery attempts one disarm-only connection and cannot arm or move."
+                "Use Options… to explicitly authorize a new normal session, or "
+                "Recovery (F7) to attempt a disarm-only connection."
+                if is_recovery
+                else "Recovery attempts one disarm-only connection and cannot arm or move."
             )
-        elif state == "Recovery/disarm":
-            eyebrow = "RECOVERY MODE"
-            title = "Restricted disarm-only session"
-            body = view.status_message
+        elif recovery_complete:
+            eyebrow = "RECOVERY COMPLETE"
+            title = "Protocol disarm confirmed"
+            body = (
+                "Recovery sent one disarm request and observed a matching disarmed "
+                "heartbeat. Confirm physical vehicle state before starting a new "
+                "session."
+            )
             warning_text = (
                 "Protocol disarm is not independent physical-stop confirmation."
             )
             show_warning = True
+            show_connect = True
+            connect_text = "Connect to Dory"
+            show_simulate = True
             show_cancel = True
             cancel_text = "Close Recovery (F6)"
-            footnote = "Close recovery and start a new normal session before piloting."
+            cancel_enabled = view.can_cancel
+            footnote = (
+                "Connect to Dory opens explicit authorization for a fresh normal "
+                "session (starts disarmed; never restores prior commands)."
+            )
+        elif state == "Recovery/disarm":
+            eyebrow = "RECOVERY MODE"
+            title = (
+                "Disarm-only recovery running…"
+                if view.busy
+                else "Restricted disarm-only session"
+            )
+            body = view.status_message
+            warning_text = (
+                "Protocol disarm is not independent physical-stop confirmation."
+            )
+            show_progress = view.busy
+            show_warning = True
+            show_cancel = True
+            cancel_text = "Cancel (F6)" if view.busy else "Close Recovery (F6)"
+            cancel_enabled = view.can_cancel
+            footnote = (
+                "Recovery cannot arm, move, pitch, or toggle lights. "
+                "Close recovery before starting a new normal session."
+            )
         else:
             eyebrow = "OPENDORY PILOT"
             title = "Disconnected"
-            if view.recovery_outcome:
+            if recovery_upper == "CONFIRMED_DISARMED":
                 body = (
-                    f"Recovery result: {view.recovery_outcome}. "
+                    "Last recovery result: CONFIRMED_DISARMED (protocol disarm only; "
+                    "physical stopping is not independently confirmed). Choose Connect "
+                    "to Dory to explicitly authorize a fresh session, or Start Simulation."
+                )
+            elif recovery_upper == "NOT_STARTED":
+                body = (
+                    "Last recovery result: disarm was not sent. Physical vehicle state "
+                    "UNKNOWN. Choose Connect to Dory for a fresh session or Start Simulation."
+                )
+            elif view.recovery_outcome:
+                body = (
+                    f"Last recovery result: {view.recovery_outcome}. "
                     "Protocol disarm does not confirm physical stopping. "
                     "Choose Connect to Dory for a fresh session or Start Simulation."
                 )
@@ -623,6 +699,30 @@ class StateCard(QFrame):
                 "Simulation opens no sockets and sends no hardware traffic."
             )
 
+        render_key = (
+            eyebrow,
+            title,
+            body,
+            footnote,
+            warning_text,
+            connect_text,
+            cancel_text,
+            show_progress,
+            show_warning,
+            show_connect,
+            view.can_connect,
+            show_simulate,
+            show_retry,
+            view.can_retry,
+            show_cancel,
+            cancel_enabled,
+            show_recovery,
+            view.can_recover,
+        )
+        if render_key == self._last_render_key:
+            return False
+        self._last_render_key = render_key
+
         _set_text(self.eyebrow, eyebrow)
         _set_text(self.title, title)
         _set_text(self.body, body)
@@ -640,13 +740,10 @@ class StateCard(QFrame):
         self.retry_btn.setVisible(show_retry)
         self.retry_btn.setEnabled(view.can_retry)
         self.cancel_btn.setVisible(show_cancel)
-        self.cancel_btn.setEnabled(
-            view.can_cancel
-            if state in ("Connecting", "Initializing", "Requesting telemetry")
-            else True
-        )
+        self.cancel_btn.setEnabled(cancel_enabled)
         self.recovery_btn.setVisible(show_recovery)
         self.recovery_btn.setEnabled(view.can_recover)
+        return True
 
 
 class TransientHudToast(QFrame):
@@ -1133,7 +1230,7 @@ class VideoViewport(QWidget):
         progressive_video = preparing and has_frame and not view.unconfirmed_disarm
         self._session_active = live_session or progressive_video
 
-        self.state_card.update_state(view)
+        card_changed = self.state_card.update_state(view)
         self.prep_banner.update_state(view)
         self.overlay.update_state(view)
         self.fullscreen_pill.update_state(view)
@@ -1141,6 +1238,7 @@ class VideoViewport(QWidget):
         show_card = (
             not live_session and not progressive_video
         ) or view.unconfirmed_disarm
+        card_visibility_changed = self.state_card.isVisible() != show_card
         self.state_card.setVisible(show_card)
         self.prep_banner.setVisible(progressive_video)
 
@@ -1201,9 +1299,9 @@ class VideoViewport(QWidget):
         self._prev_led = view.commanded_led if view.controls_enabled else None
         self._prev_pending = view.pending_mode if view.controls_enabled else None
 
-        self._reposition()
+        self._reposition(relayout_card=card_changed or card_visibility_changed)
 
-    def _reposition(self) -> None:
+    def _reposition(self, *, relayout_card: bool = True) -> None:
         w, h = self.width(), self.height()
         self.canvas.setGeometry(0, 0, w, h)
 
@@ -1269,14 +1367,19 @@ class VideoViewport(QWidget):
         )
 
         if self.state_card.isVisible():
-            self.state_card.adjustSize()
-            cw = min(self.state_card.width(), max(320, w - 32))
-            if (
-                self.state_card.minimumWidth() != cw
-                or self.state_card.maximumWidth() != cw
-            ):
-                self.state_card.setFixedWidth(cw)
+            max_cw = max(320, w - 32)
+            if relayout_card or self.state_card.width() > max_cw:
+                self.state_card.setMinimumWidth(0)
+                self.state_card.setMaximumWidth(min(620, max_cw))
                 self.state_card.adjustSize()
+                cw = min(max(self.state_card.width(), min(400, max_cw)), max_cw)
+                if (
+                    self.state_card.minimumWidth() != cw
+                    or self.state_card.maximumWidth() != cw
+                ):
+                    self.state_card.setFixedWidth(cw)
+                    self.state_card.adjustSize()
+            cw = self.state_card.width()
             ch = self.state_card.height()
             cx = max(8, (w - cw) // 2)
             cy = max(8, (h - ch) // 2)

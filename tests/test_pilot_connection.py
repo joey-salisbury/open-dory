@@ -167,3 +167,62 @@ def test_recovery_attempt_never_creates_normal_authority_or_video():
     assert clients[0]._motor is None
     assert clients[0].close_report.complete
     assert len(clients[0]._peer.motor_frames) == 1
+
+    # Closing a completed recovery session transitions cleanly to Not connected
+    # while preserving the recovery outcome for operator review.
+    manager.cancel()
+    assert manager.state == "Not connected"
+    assert manager.result["recovery"]["phase"] == "CONFIRMED_DISARMED"
+    assert not manager.blocked
+
+
+def test_failed_and_pre_disarm_recovery_record_true_outcome():
+    # Case 1: initialize_recovery fails before disarm is ever sent.
+    def create_pre_fail(**kwargs):
+        client = DoryClient(**kwargs)
+        client.initialize_recovery = lambda **kw: (_ for _ in ()).throw(
+            RuntimeError("unsupported armed state")
+        )
+        return client
+
+    manager = connection(create_pre_fail)
+    assert manager.start(recovery=True)
+    wait_for(lambda: not manager.busy)
+    assert manager.state == "Connection failed"
+    assert manager.result["recovery"]["phase"] == "NOT_STARTED"
+    assert clients_closed(manager)
+
+    # Case 2: disarm times out / fails after initialize_recovery succeeds.
+    def create_disarm_fail(**kwargs):
+        client = DoryClient(**kwargs)
+        connect = client.connect
+
+        def armed_connect():
+            connect()
+            client._peer.motor_armed = True
+
+        client.connect = armed_connect
+        init_rec = client.initialize_recovery
+
+        def init_then_fail(**kw):
+            init_rec(**kw)
+
+            def fail_disarm(**dkw):
+                client.recovery._phase = "UNCONFIRMED"
+                raise TimeoutError("recovery disarm unconfirmed")
+
+            client.recovery.disarm = fail_disarm
+
+        client.initialize_recovery = init_then_fail
+        return client
+
+    manager = connection(create_disarm_fail)
+    assert manager.start(recovery=True)
+    wait_for(lambda: not manager.busy)
+    assert manager.state == "Connection failed"
+    assert manager.result["recovery"]["phase"] == "UNCONFIRMED"
+    assert clients_closed(manager)
+
+
+def clients_closed(manager):
+    return manager.client is not None and manager.client.close_report.complete

@@ -75,12 +75,28 @@ CI and do not imply Linux/macOS hardware validation or calibrated performance.
     combined manual movement (surge/heave ±60, yaw ±40, commanded pitch ±100 RC
     units), three arm/disarm cycles with accepted ACKs and matching observed
     heartbeat state, and retained pitch/LED command composition.
+- **Hardware recovery acceptance (operator-reported, following PR #59):**
+  - **R1–R3 (Normal lifecycle and warnings):** Passed.
+  - **R4 (Wi-Fi loss and restricted OpenDory recovery):** When Wi-Fi was
+    disconnected during armed operation, thrusters remained engaged. After Wi-Fi
+    restoration, OpenDory's restricted Recovery / Disarm mode successfully
+    disarmed the vehicle, with physical stopping confirmed by the operator.
+    (Post-recovery UX defects—a nonfunctional **Close Recovery** button and
+    unclear return to a fresh authorized normal session—are fixed in the
+    subsequent recovery lifecycle change.)
+  - **R5 (Application termination):** Following termination of the Pilot
+    application during armed operation, thrusters automatically stopped in that
+    test, and a fresh Pilot process successfully connected, armed, and operated
+    the vehicle without a Dory power cycle. This single observation does **not**
+    establish universal crash-stop behavior.
+  - **R6 (OEM fallback):** Official CHASING app fallback was successfully
+    demonstrated during previous testing (not repeated in this test session).
 
 Those values are **RC command units**, not calibrated thrust, velocity, or
 angles. Reported acceptance does **not** attest to calibrated movement envelopes
 (including Fine Control, Cruise, `normal`, or `high`), pitch comparison presets
-(`--pitch-rate 0.8` or `--pitch-delta 200`), armed LED toggling, induced
-communications loss, or physical recovery interoperability.
+(`--pitch-rate 0.8` or `--pitch-delta 200`), armed LED toggling, universal
+crash-stop behavior, or guaranteed physical recovery.
 
 ## Operating limitations
 
@@ -93,13 +109,19 @@ communications loss, or physical recovery interoperability.
   or recoverable errors only while session/readiness checks pass; abrupt
   termination cannot run cleanup handlers.
 - **Loss of communications and recovery:** During testing, the vehicle's
-  thrusters remained engaged following an application failure (possibly
-  associated with a Wi-Fi interruption). The operator regained control and
-  disarmed using the official CHASING application, but that single intervention
-  does not guarantee recovery under future failure conditions. The initiating
-  cause of connection loss remains unresolved. Restricted reconnect-and-disarm
-  (`initialize_recovery()` / **Recovery (F7)**) is implemented and tested
-  offline, **not** physically validated. Do not rely exclusively on either
+  thrusters remained engaged when Wi-Fi was disconnected during armed
+  operation (R4) and following an earlier application failure. In the tested R4
+  scenario, after Wi-Fi was restored, OpenDory's restricted Recovery / Disarm
+  mode (`initialize_recovery()` / **Recovery (F7)**) disarmed the vehicle with
+  physical stopping confirmed by the operator. In a separate test (R5),
+  thrusters automatically stopped after Pilot was terminated during armed
+  operation and a fresh Pilot process reconnected, armed, and operated the
+  vehicle without a power cycle; that single observation does **not** establish
+  universal crash-stop behavior. Official CHASING application fallback was also
+  demonstrated during earlier testing (R6, not repeated in the R4/R5 session).
+  None of these single-scenario observations guarantee stopping or recovery
+  under future failure conditions, and the initiating cause of the earlier
+  connection loss remains unresolved. Do not rely exclusively on either
   OpenDory or the official CHASING application as an emergency stopping
   mechanism. Operate under direct supervision with people clear of the thrusters
   and an independently usable means of safely intervening if communications are

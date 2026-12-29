@@ -1506,3 +1506,303 @@ def test_connect_dialog_loss_of_comms_warning_and_authorization():
         assert dlg.selected_enhanced_telemetry() is True
     finally:
         dlg.close()
+
+
+def test_recovery_close_button_and_refresh_stability(tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    clients = []
+
+    def mock_client(**kwargs):
+        client = DoryClient(transport="memory", video=kwargs["video"])
+        connect = client.connect
+
+        def armed_connect():
+            connect()
+            client._peer.motor_armed = True
+
+        client.connect = armed_connect
+        clients.append(client)
+        return client
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "rec_close.ini"), QSettings.Format.IniFormat)
+    )
+    coord = SessionCoordinator(preferences=store, client_factory=mock_client)
+    window = qt_app.create_main_window(coord, preferences_store=store)
+    try:
+        window.show()
+        app.processEvents()
+
+        # Start restricted recovery against a mocked armed vehicle.
+        assert coord.start_session("udp_recovery", bind_address="192.168.1.10")
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Recovery/disarm"
+            and coord.current_view.recovery_outcome == "CONFIRMED_DISARMED"
+            and not coord.current_view.busy,
+        )
+        assert clients[0]._motor is None
+        assert clients[0].close_report.complete
+
+        card = window.viewport.state_card
+        assert card.isVisible()
+        assert card.eyebrow.text() == "RECOVERY COMPLETE"
+        assert card.title.text() == "Protocol disarm confirmed"
+        assert "not independent physical-stop confirmation" in card.warning.text()
+        assert card.connect_btn.isVisible() and card.connect_btn.isEnabled()
+        assert card.simulate_btn.isVisible() and card.simulate_btn.isEnabled()
+        assert card.cancel_btn.isVisible() and card.cancel_btn.isEnabled()
+        assert card.cancel_btn.text() == "Close Recovery (F6)"
+        assert card.retry_btn.isHidden()
+        assert window.footer.retry_btn.isHidden()
+        assert window.footer.cancel_btn.isVisible()
+        assert window.footer.cancel_btn.text() == "Close Recovery (F6)"
+        assert "Recovery Disarm Confirmed" in window.header.status_pill.text()
+
+        # Retry (F5) must never silently promote recovery into manual piloting.
+        assert coord.retry() is False
+        assert len(clients) == 1
+
+        # Repeated UI updates with identical card state (e.g. ticking telemetry
+        # age) must not churn StateCard layout mid-click.
+        from dataclasses import replace
+
+        ticked = replace(coord.current_view, battery_age=1.23)
+        assert card.update_state(ticked) is False
+
+        # Human-paced click spanning multiple 66ms UI timer ticks closes recovery.
+        _human_click(app, card.cancel_btn, hold_seconds=0.18)
+        _wait_until(app, lambda: coord.current_view.connection_state == "Not connected")
+        assert card.isVisible()
+        assert card.title.text() == "Disconnected"
+        assert "CONFIRMED_DISARMED" in card.body.text()
+        assert card.cancel_btn.isHidden()
+        assert card.connect_btn.isVisible() and card.connect_btn.isEnabled()
+        assert card.recovery_btn.isVisible() and card.recovery_btn.isEnabled()
+        assert window.footer.cancel_btn.isHidden()
+
+        # Starting a second recovery and pressing F6 closes it too.
+        assert coord.start_session("udp_recovery", bind_address="192.168.1.10")
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Recovery/disarm"
+            and coord.current_view.recovery_outcome == "CONFIRMED_DISARMED"
+            and not coord.current_view.busy,
+        )
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        QTest.keyPress(window, Qt.Key.Key_F6)
+        coord._on_control_tick()
+        QTest.keyRelease(window, Qt.Key.Key_F6)
+        coord._on_control_tick()
+        _wait_until(app, lambda: coord.current_view.connection_state == "Not connected")
+    finally:
+        window.close()
+        coord.close()
+
+
+def test_recovery_to_fresh_authorized_manual_session_requires_explicit_rearm(
+    monkeypatch, tmp_path
+):
+    app = _qapp()
+    from PySide6.QtCore import QSettings, Qt
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt import dialogs
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    clients = []
+    call_kwargs = []
+
+    def mock_client(**kwargs):
+        call_kwargs.append(kwargs)
+        client = DoryClient(transport="memory", video=kwargs["video"])
+        if len(clients) == 1:
+            # Recovery session sees the vehicle still armed after comms loss.
+            connect = client.connect
+
+            def armed_connect():
+                connect()
+                client._peer.motor_armed = True
+
+            client.connect = armed_connect
+        clients.append(client)
+        return client
+
+    dialog_warnings = []
+
+    def accept_manual(self):
+        dialog_warnings.append(self.manual_warning.isHidden())
+        self.manual_radio.setChecked(True)
+        self.bind_edit.setText("192.168.1.25")
+        return dialogs.ConnectDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(dialogs.ConnectDialog, "exec", accept_manual)
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "rec_to_manual.ini"), QSettings.Format.IniFormat)
+    )
+    coord = SessionCoordinator(preferences=store, client_factory=mock_client)
+    window = qt_app.create_main_window(coord, preferences_store=store)
+    try:
+        window.show()
+        app.processEvents()
+
+        # 1. Start a manual session, arm, apply forward command, then drop link.
+        assert coord.start_session("udp_manual", bind_address="192.168.1.25")
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Ready/disarmed"
+            and coord.current_view.controls_enabled,
+        )
+        coord.request_arm()
+        _wait_until(app, lambda: coord.current_view.connection_state == "Armed")
+        coord._on_control_tick()
+        coord.input_state.key_press(Qt.Key.Key_W)
+        coord._on_control_tick()
+        assert coord.logic is not None and coord.logic.intent[0] > 0
+
+        clients[0]._fail("mock Wi-Fi loss")
+        _wait_until(
+            app, lambda: coord.current_view.connection_state == "Connection lost"
+        )
+        assert not coord.current_view.controls_enabled
+
+        # 2. Recover via Recovery (F7) button on the loss StateCard.
+        _human_click(app, window.viewport.state_card.recovery_btn, hold_seconds=0.12)
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Recovery/disarm"
+            and coord.current_view.recovery_outcome == "CONFIRMED_DISARMED"
+            and not coord.current_view.busy,
+        )
+        assert len(clients) == 2
+        assert call_kwargs[1]["video"] is False
+        assert clients[1]._motor is None
+        assert clients[1].close_report.complete
+
+        # 3. Return to normal piloting directly from completed recovery via
+        # Connect to Dory (explicit authorization dialog with warning visible).
+        _human_click(app, window.viewport.state_card.connect_btn, hold_seconds=0.12)
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Ready/disarmed"
+            and coord.current_view.controls_enabled,
+        )
+        assert dialog_warnings == [False]  # Warning was visible in ConnectDialog.
+        assert len(clients) == 3
+        assert call_kwargs[2]["authorize_connect"] is True
+        assert call_kwargs[2]["video"] is True
+
+        # Safeguards preserved: fresh disarmed session with a new client and
+        # fresh generation-1 authority, no resumed movement, no restored
+        # pitch/LED, and explicit arming required.
+        view = coord.current_view
+        assert view.session_mode == "manual"
+        assert view.observed_armed is False
+        assert view.intent == (0.0, 0.0, 0.0)
+        assert view.last_rc == (0, 0, 0)
+        assert view.authority_generation == 1
+        assert view.movement_inhibited is True
+        assert view.commanded_pitch == 0.0
+        assert view.commanded_led is False
+        assert coord.logic is not None
+        assert coord.logic.motors is clients[2].motors
+        assert coord.input_state.build_sample(source="keyboard").axes == (0.0, 0.0, 0.0)
+
+        # Explicit arming is required on the fresh session.
+        coord.request_arm()
+        _wait_until(app, lambda: coord.current_view.connection_state == "Armed")
+        assert coord.current_view.observed_armed is True
+    finally:
+        window.close()
+        coord.close()
+
+
+@pytest.mark.parametrize(
+    "failure_kind,expected_phase,expected_title",
+    [
+        ("disarm_timeout", "UNCONFIRMED", "Unconfirmed disarm"),
+        ("init_error", "NOT_STARTED", "Recovery failed"),
+    ],
+)
+def test_failed_recovery_ui_reports_unknown_state_and_hides_retry(
+    tmp_path, failure_kind, expected_phase, expected_title
+):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    def mock_client(**kwargs):
+        client = DoryClient(transport="memory", video=kwargs["video"])
+        if failure_kind == "init_error":
+            client.initialize_recovery = lambda **kw: (_ for _ in ()).throw(
+                RuntimeError("unsupported state")
+            )
+        else:
+            connect = client.connect
+
+            def armed_connect():
+                connect()
+                client._peer.motor_armed = True
+
+            client.connect = armed_connect
+            init_rec = client.initialize_recovery
+
+            def init_then_timeout(**kw):
+                init_rec(**kw)
+
+                def fail_disarm(**dkw):
+                    client.recovery._phase = "UNCONFIRMED"
+                    raise TimeoutError("disarm ACK timed out")
+
+                client.recovery.disarm = fail_disarm
+
+            client.initialize_recovery = init_then_timeout
+        return client
+
+    store = PreferencesStore(
+        QSettings(
+            str(tmp_path / f"rec_fail_{failure_kind}.ini"),
+            QSettings.Format.IniFormat,
+        )
+    )
+    coord = SessionCoordinator(preferences=store, client_factory=mock_client)
+    window = qt_app.create_main_window(coord, preferences_store=store)
+    try:
+        window.show()
+        app.processEvents()
+        assert coord.start_session("udp_recovery", bind_address="192.168.1.10")
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Connection failed"
+            and not coord.current_view.busy,
+        )
+        view = coord.current_view
+        assert view.recovery_outcome == expected_phase
+        assert not view.can_retry
+        if failure_kind == "disarm_timeout":
+            assert view.unconfirmed_disarm is True
+        card = window.viewport.state_card
+        assert card.isVisible()
+        assert card.title.text() == expected_title
+        assert "UNKNOWN" in card.warning.text()
+        assert card.retry_btn.isHidden()
+        assert window.footer.retry_btn.isHidden()
+        assert card.connect_btn.isVisible() and card.connect_btn.isEnabled()
+        assert card.recovery_btn.isVisible() and card.recovery_btn.isEnabled()
+        assert coord.retry() is False
+    finally:
+        window.close()
+        coord.close()

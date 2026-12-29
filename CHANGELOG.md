@@ -54,10 +54,13 @@ package publication are completed.
 - OpenDory is an independent, unofficial SDK; not affiliated with or endorsed by
   CHASING.
 - OpenDory is experimental software. During testing, thrusters remained engaged
-  following an application failure; normal-operation Windows hardware acceptance
-  does **not** establish physical stopping under communications loss, the
-  initiating cause of connection loss, physical recovery interoperability, or
-  HTTP grant exclusivity/release. See
+  during Wi-Fi loss and an earlier application failure. In one tested Wi-Fi-loss
+  scenario (R4), restricted OpenDory recovery disarmed and stopped the vehicle
+  after connectivity returned; in one termination test (R5), thrusters stopped
+  automatically after Pilot exited; and official CHASING app fallback was
+  demonstrated in earlier testing (R6). None of these observations guarantee
+  stopping or recovery, and the initiating cause of the earlier connection loss
+  and HTTP grant exclusivity/release remain unresolved. See
   [operating limitations](docs/VALIDATION.md#operating-limitations).
 - Local cancellation, centered commands, protocol disarm ACKs, and application
   closure do not guarantee physical stopping or zero thrust.

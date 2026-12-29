@@ -120,6 +120,12 @@ class PilotConnection:
                     target=close, name="pilot.cancel", daemon=True
                 )
                 self.closer.start()
+            elif not self.busy and not self.blocked and self.state == "Recovery/disarm":
+                self.state = "Not connected"
+                self.error = (
+                    "Recovery session closed; physical stopping is not confirmed "
+                    "from protocol disarm."
+                )
             self.session_ready = False
 
     def _run(self) -> None:
@@ -157,7 +163,10 @@ class PilotConnection:
                     return
                 outcome = client.recovery.disarm()
                 self.result["recovery"] = asdict(outcome)
-                self.error = "Protocol disarm confirmed; physical stopping not established. Retry for normal readiness."
+                self.error = (
+                    "Protocol disarm confirmed; physical stopping not established. "
+                    "Open Connect to Dory for a fresh normal session."
+                )
                 return
             # The worker owns initialization, conversion and teardown, not SDL.
             client.connect()
@@ -217,6 +226,11 @@ class PilotConnection:
         finally:
             self.session_ready = False
             if client is not None:
+                if self.recovery and "recovery" not in self.result:
+                    try:
+                        self.result["recovery"] = asdict(client.recovery.status)
+                    except Exception:
+                        pass
                 self.result["binding"] = {
                     **dict(getattr(client, "connection_details", {})),
                     **self.binding,

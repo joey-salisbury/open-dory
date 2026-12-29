@@ -12,17 +12,21 @@ endorsed by CHASING.
 > **IMPORTANT — Loss of communications**
 >
 > OpenDory is experimental software. During testing, the vehicle's thrusters
-> remained engaged following an application failure.
+> remained engaged when Wi-Fi was disconnected during armed operation and
+> following an earlier application failure.
 >
 > Do not assume that loss of Wi-Fi connectivity, application closure, or an
-> application crash will stop the vehicle.
+> application crash will stop the vehicle. Although automatic stopping was
+> observed once following application termination, that does not establish
+> universal crash-stop behavior.
 >
 > Operate under direct supervision, with people clear of the thrusters and an
 > independently usable means of safely intervening if communications are lost.
 >
-> Keep the official CHASING application available for recovery. OpenDory
-> provides a restricted reconnect-and-disarm mode, but its physical
-> effectiveness has not yet been validated. Do not rely exclusively on either
+> Keep the official CHASING application available for recovery (fallback was
+> demonstrated in earlier testing). OpenDory's restricted reconnect-and-disarm
+> mode stopped the vehicle in one tested Wi-Fi-loss scenario after connectivity
+> returned, but recovery is not guaranteed. Do not rely exclusively on either
 > application as an emergency stopping mechanism.
 >
 > See [operating limitations](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations)
