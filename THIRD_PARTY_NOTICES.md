@@ -12,6 +12,8 @@ identify compatibility only; the project is independent and unofficial.
 | PyAV | 19.0.2 | BSD-3-Clause; FFmpeg/codecs have separate build-dependent terms |
 | NumPy | 2.5.5 | BSD-3-Clause with additional bundled-component notices |
 | pygame-ce | 2.5.8 | LGPL 2.1 metadata; SDL/bundled components have separate notices |
+| PySide6-Essentials (`[gui]` extra) | 6.12.1 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only (Qt for Python; dynamically imported, not vendored) |
+| shiboken6 (via PySide6-Essentials) | 6.12.1 | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only |
 | opencv-python (`[examples]` extra; not required by bundled examples) | 5.1.0.95 | Apache-2.0 metadata plus third-party notices |
 | lxml (via pymavlink) | 6.2.1 | BSD-3-Clause primary license plus component notices |
 | fastcrc (via pymavlink) | 0.5.0 | MIT |

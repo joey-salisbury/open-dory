@@ -88,7 +88,7 @@ Replace `keyboard` with `gamepad` for controller rehearsal. Check neutral drift
 and trigger mapping without an SDK session using:
 
 ```bash
-opendory-pilot --transport memory --input gamepad --monitor-input --monitor-seconds 30
+opendory-pilot-legacy --transport memory --input gamepad --monitor-input --monitor-seconds 30
 ```
 
 **Physical comparison requires separate scoped approval; these instructions do not

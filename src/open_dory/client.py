@@ -53,6 +53,15 @@ _TYPED = {
     "STATUSTEXT": ("status_text", typed.StatusText),
     "MAG_CAL_PROGRESS": ("mag_cal_progress", typed.MagCalProgress),
 }
+_REQUIRED_RICH_OBSERVATIONS = (
+    "heartbeat",
+    "attitude",
+    "raw_imu",
+    "pressure",
+    "vfr_hud",
+    "battery",
+    "system_status",
+)
 
 
 def _seconds(value: float, name: str, *, zero: bool = False) -> float:
@@ -215,6 +224,7 @@ class DoryClient:
         self._messages: deque[MavlinkMessage] = deque(maxlen=message_queue_size)
         self._received = self._dropped = self._parse_errors = 0
         self._observations: dict[str, tuple[Any, MavlinkMessage, tuple[str, ...]]] = {}
+        self._observation_counts: dict[str, int] = {}
         self._heartbeat: Optional[MavlinkMessage] = None
         self._responses: list[MavlinkMessage] = []
         self._request_started: Optional[float] = None
@@ -473,6 +483,9 @@ class DoryClient:
                     message.received_at,
                 )
                 self._observations["heartbeat"] = (value, message, ())
+                self._observation_counts["heartbeat"] = (
+                    self._observation_counts.get("heartbeat", 0) + 1
+                )
             elif message.msg_name in _TYPED:
                 name, model = _TYPED[message.msg_name]
                 value = model(**{field.name: f[field.name] for field in fields(model)})
@@ -491,6 +504,9 @@ class DoryClient:
                 if message.msg_name == "BATTERY_STATUS" and 65535 in f["voltages"]:
                     invalid += ("voltages",)
                 self._observations[name] = (value, message, invalid)
+                self._observation_counts[name] = (
+                    self._observation_counts.get(name, 0) + 1
+                )
             elif message.msg_name == "AUTOPILOT_VERSION":
                 if self._request_kind != "version" or self._request_started is None:
                     self._observations["periodic_version"] = (
@@ -1011,10 +1027,32 @@ class DoryClient:
         finally:
             self._end_request()
 
-    def configure_telemetry(self, profile: str = "rich") -> TelemetryConfiguration:
+    def _rich_telemetry_active(self) -> bool:
+        """True when all core rich stream types are freshly streaming (>=2 receipts).
+
+        Distinguishes multi-sample active streaming from a single stray message
+        or stale prior observation. Does not claim physical sensor validity.
+        """
+        now = time.monotonic()
+        for key in _REQUIRED_RICH_OBSERVATIONS:
+            entry = self._observations.get(key)
+            if entry is None:
+                return False
+            if self._observation_counts.get(key, 0) < 2:
+                return False
+            if not (0 <= now - entry[1].received_at <= self._freshness):
+                return False
+        return True
+
+    def configure_telemetry(
+        self, profile: str = "rich", *, skip_if_active: bool = False
+    ) -> TelemetryConfiguration:
         """Send the bounded OEM rich profile; requested rates are not guarantees.
 
-        Preserves conservative parameter-before-RDS ordering. No background
+        Preserves conservative parameter-before-RDS ordering. When
+        ``skip_if_active=True``, skips parameter read and stream requests if all
+        core rich telemetry types have already been freshly received multiple
+        times during this session (returning ``requests_sent=0``). No background
         renewal, retry campaign or physical sensor interpretation is introduced.
         """
         if profile != "rich":
@@ -1022,6 +1060,13 @@ class DoryClient:
         self._exclude_motor()
         with self._operation:
             self._require_initialized()
+            if skip_if_active:
+                with self._condition:
+                    if self._rich_telemetry_active():
+                        observed = tuple(sorted({m.msg_name for m in self._messages}))
+                        return TelemetryConfiguration(
+                            profile, 0, observed, self._simulated
+                        )
             self._read_parameters(0.1 if self._simulated else 10.0)
             with self._condition:
                 self._heartbeat_until = time.monotonic() + (

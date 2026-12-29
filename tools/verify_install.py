@@ -23,7 +23,9 @@ def main() -> int:
     """Verify installed-package ownership and memory functionality outside checkout."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dist", type=Path)
-    parser.add_argument("--core-only", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--core-only", action="store_true")
+    group.add_argument("--gui", action="store_true")
     args = parser.parse_args()
     wheels = list(args.dist.resolve().glob("*.whl"))
     assert len(wheels) == 1
@@ -39,7 +41,11 @@ def main() -> int:
             os.environ, PYTHONDONTWRITEBYTECODE="1", PIP_DISABLE_PIP_VERSION_CHECK="1"
         )
         env.pop("PYTHONPATH", None)
-        extras = "" if args.core_only else "[video,piloting]"
+        extras = (
+            ""
+            if args.core_only
+            else ("[video,piloting,gui]" if args.gui else "[video,piloting]")
+        )
         subprocess.run(
             [
                 str(python),
@@ -69,9 +75,11 @@ def main() -> int:
         )
         pilot_check = root / "pilot_install_check.py"
         shutil.copy2(ROOT / "tools/pilot_install_check.py", pilot_check)
+        pilot_flags = (
+            ["--core-only"] if args.core_only else (["--gui"] if args.gui else [])
+        )
         subprocess.run(
-            [str(python), "-B", str(pilot_check)]
-            + (["--core-only"] if args.core_only else []),
+            [str(python), "-B", str(pilot_check)] + pilot_flags,
             check=True,
             cwd=root,
             env=env,

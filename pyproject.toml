@@ -30,7 +30,9 @@ classifiers = [
 ]
 
 [project.scripts]
-opendory-pilot = "open_dory.apps.pilot.app:main"
+opendory-pilot = "open_dory.apps.pilot_qt.app:main"
+opendory-pilot-legacy = "open_dory.apps.pilot.app:main"
+opendory-pilot-qt = "open_dory.apps.pilot_qt.app:main"
 
 [project.urls]
 Homepage = "https://github.com/joey-salisbury/open-dory"
@@ -68,6 +70,9 @@ examples = [
 piloting = [
     "pygame-ce==2.5.8",
 ]
+gui = [
+    "PySide6-Essentials>=6.10.1",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -100,7 +105,7 @@ explicit_package_bases = true
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["pymavlink.*", "av.*", "pygame.*", "cv2.*"]
+module = ["pymavlink.*", "av.*", "pygame.*", "cv2.*", "PySide6.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

@@ -1,4 +1,4 @@
-"""Source-checkout launcher for the installed OpenDory reference pilot."""
+"""Source-checkout launcher for the legacy SDL OpenDory pilot (opendory-pilot-legacy)."""
 
 from open_dory.apps.pilot.app import main
 
