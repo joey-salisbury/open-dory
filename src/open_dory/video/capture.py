@@ -287,6 +287,10 @@ class VideoRecorder:
                 stream.cctx.width = width
                 stream.cctx.height = height
                 stream.cctx.pix_fmt = "yuv420p"
+                # Set BOTH encoder (cctx) and muxer stream time_base to 1/1000 so
+                # millisecond PTS values are never quantized to 1/30 ticks (which
+                # causes duplicate DTS and EINVAL=22 on real irregular arrival rates).
+                stream.cctx.time_base = Fraction(1, 1000)
                 stream.time_base = Fraction(1, 1000)
                 if codec_name == "libx264":
                     stream.cctx.options = {
@@ -313,8 +317,20 @@ class VideoRecorder:
         stream: Any = None
         first_ts: Optional[float] = None
         last_pts = -1
+        last_mux_dts: Optional[int] = None
         width = 0
         height = 0
+
+        def mux_packet(pkt: Any) -> None:
+            nonlocal last_mux_dts
+            if pkt.dts is not None:
+                if last_mux_dts is not None and pkt.dts <= last_mux_dts:
+                    pkt.dts = last_mux_dts + 1
+                last_mux_dts = int(pkt.dts)
+                if pkt.pts is not None and pkt.pts < pkt.dts:
+                    pkt.pts = pkt.dts
+            container.mux(pkt)
+
         try:
             import av
 
@@ -348,12 +364,12 @@ class VideoRecorder:
                 av_frame.pts = pts_ms
                 av_frame.time_base = Fraction(1, 1000)
                 for packet in stream.encode(av_frame):
-                    container.mux(packet)
+                    mux_packet(packet)
                 with self._lock:
                     self._frames_written += 1
             if container is not None and stream is not None:
                 for packet in stream.encode(None):
-                    container.mux(packet)
+                    mux_packet(packet)
         except Exception as exc:
             _LOG.warning("local video recording stopped with error: %s", exc)
             with self._lock:

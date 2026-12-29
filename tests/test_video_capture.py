@@ -142,3 +142,86 @@ def test_video_recorder_bounded_queue_zero_frames_and_errors(tmp_path):
     blocker.write_bytes(b"x")
     with pytest.raises(OSError):
         VideoRecorder(blocker).start()
+
+
+def test_video_recorder_multisecond_irregular_jitter_and_duplicate_timestamps(tmp_path):
+    """Regression for EINVAL (22) caused by 1/30 encoder time_base quantization."""
+    width, height = 864, 480
+    pattern = [0.033, 0.001, 0.033, 0.0, 0.034, 0.002, 0.048, 0.001, 0.033, 0.025]
+    total_frames = 90
+    recorder = VideoRecorder(tmp_path / "jitter", simulated=True, max_queue_size=128)
+    path = recorder.start()
+
+    ts = time.monotonic()
+    first_ts = ts
+    for i in range(total_frames):
+        dt = pattern[i % len(pattern)] if i > 0 else 0.0
+        ts += dt
+        image = np.zeros((height, width, 3), dtype=np.uint8)
+        # Distinct moving bar and changing background so frames differ materially.
+        image[:, :, 0] = (i * 3) % 256
+        image[:, :, 1] = 120
+        x = (i * 8) % (width - 80)
+        image[120:360, x : x + 80, 2] = 255
+        assert recorder.submit(
+            VideoFrame(
+                image=image, timestamp=ts, sequence=i + 1, width=width, height=height
+            )
+        )
+
+    expected_duration = ts - first_ts
+    st = recorder.stop(timeout=15.0)
+    assert st.error is None, st.error
+    assert st.frames_written == total_frames
+    assert st.frames_dropped == 0
+    assert path.exists() and path.stat().st_size > 1024
+
+    with av.open(str(path), mode="r") as container:
+        stream = container.streams.video[0]
+        assert stream.time_base is not None
+        pkts = [p for p in container.demux(stream) if p.dts is not None]
+        dts = [int(p.dts) for p in pkts]
+        pts = [int(p.pts) for p in pkts if p.pts is not None]
+        assert len(pkts) == total_frames
+        assert all(b > a for a, b in zip(dts, dts[1:], strict=False))
+        assert all(b > a for a, b in zip(pts, pts[1:], strict=False))
+        assert stream.duration is not None
+        actual_duration = float(stream.duration * stream.time_base)
+        assert abs(actual_duration - expected_duration) < 0.25
+
+    with av.open(str(path), mode="r") as container:
+        decoded = list(container.decode(video=0))
+        assert len(decoded) == total_frames
+        assert decoded[0].width == width
+        assert decoded[0].height == height
+        first_arr = decoded[0].to_ndarray(format="bgr24").astype(np.int16)
+        mid_arr = decoded[total_frames // 2].to_ndarray(format="bgr24").astype(np.int16)
+        last_arr = decoded[-1].to_ndarray(format="bgr24").astype(np.int16)
+        assert float(np.abs(mid_arr - first_arr).mean()) > 10.0
+        assert float(np.abs(last_arr - mid_arr).mean()) > 10.0
+
+
+def test_video_recorder_720p_native_resolution(tmp_path):
+    width, height = 1280, 720
+    rec = VideoRecorder(tmp_path / "hd", simulated=True, max_queue_size=32)
+    path = rec.start()
+    t0 = time.monotonic()
+    for i in range(15):
+        image = np.full((height, width, 3), (i * 15) % 256, dtype=np.uint8)
+        assert rec.submit(
+            VideoFrame(
+                image=image,
+                timestamp=t0 + i * 0.033,
+                sequence=i + 1,
+                width=width,
+                height=height,
+            )
+        )
+    st = rec.stop(timeout=15.0)
+    assert st.error is None
+    assert st.frames_written == 15
+    with av.open(str(path), mode="r") as container:
+        decoded = list(container.decode(video=0))
+        assert len(decoded) == 15
+        assert decoded[0].width == width
+        assert decoded[0].height == height
