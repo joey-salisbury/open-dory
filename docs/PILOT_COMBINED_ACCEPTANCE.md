@@ -1,5 +1,32 @@
 # Combined Pilot acceptance candidate
 
+## Accepted candidate and PR #53 follow-up
+
+The operator subsequently reported successful **normal hardware acceptance** of
+`4ec976f1a63eec985dea9bd99f5b635af6eb4e04` and merged PR #55. See the
+[qualified acceptance record](VALIDATION.md#december-28-operator-acceptance-of-the-combined-candidate).
+PR #53 now carries the accepted integration and its original conflict resolutions
+against post-#55 `main`; no implementation or README changes were made relative
+to the accepted candidate. Only acceptance documentation was updated afterward.
+The integration branch remains an immutable reference for that accepted tree.
+
+The preparation instructions and unexecuted-by-the-agent checklist below are
+historical: their draft/merge-order and pending-acceptance statements describe
+the pre-acceptance stage. They are not instructions to repeat hardware work.
+Normal acceptance does not attest to each checklist item, induced loss, recovery
+interoperability, stopping guarantees or separately proposed pitch comparisons.
+PR #53 may proceed to review and hosted CI; merge still requires approval.
+
+After #53 is approved and merged, retain the canonical `open-dory` checkout,
+fast-forward its local `main` from the remote, and verify its installed Pilot
+resolves to that checkout. Review the redundant `open-dory-reliability` worktree
+for uncommitted/untracked evidence and environment dependencies before removing
+it with `git worktree remove` (never force). Remove obsolete local feature and
+integration branches only after their history/evidence is safely retained;
+squash merges may require explicit confirmation before branch deletion. Keep
+the separate research repository and historical references untouched. No
+worktree or branch removal is performed as part of this PR update.
+
 This is a temporary integration candidate, **not hardware acceptance or release
 approval**. No hardware execution is authorized by this document.
 
