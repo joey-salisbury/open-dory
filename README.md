@@ -23,9 +23,11 @@ python -m pip install "open-dory[video,piloting,gui]"
 ```
 
 Video adds PyAV and NumPy; piloting adds pygame-ce; GUI adds PySide6-Essentials
-for the desktop Pilot application. OpenCV is not required. The core-only SDK
-install is `python -m pip install open-dory`, and the legacy SDL pilot uses
-`python -m pip install "open-dory[video,piloting]"`.
+for the desktop Pilot application. OpenCV is not required. On minimal or
+headless Linux systems, install Qt's runtime libraries (for example `libegl1`,
+`libgl1`, `libxkbcommon0`, `libfontconfig1`, and `libdbus-1-3` on Debian/Ubuntu).
+The core-only SDK install is `python -m pip install open-dory`, and the legacy
+SDL pilot uses `python -m pip install "open-dory[video,piloting]"`.
 See [compatibility and validation](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md)
 for tested configurations. This checkout is a release candidate; if the package
 or command is not available from your package index, use the source install below.
