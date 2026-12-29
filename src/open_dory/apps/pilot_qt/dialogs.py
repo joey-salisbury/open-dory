@@ -64,6 +64,7 @@ class ConnectDialog(QDialog):
         *,
         bind_address: str = "auto",
         profile_name: str = "fine",
+        enhanced_telemetry: bool = True,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -151,6 +152,12 @@ class ConnectDialog(QDialog):
             "Video SDP still binds 0.0.0.0."
         )
         adv_layout.addRow("Local bind address:", self.bind_edit)
+        self.telemetry_check = QCheckBox(
+            "Request enhanced telemetry on connect (adds ~30 s; raw/unvalidated)"
+        )
+        self.telemetry_check.setChecked(enhanced_telemetry)
+        adv_layout.addRow(self.telemetry_check)
+        self.manual_radio.toggled.connect(self.telemetry_check.setEnabled)
         note = QLabel(
             "Bind address does not restrict video (SDP uses 0.0.0.0). "
             "Use an isolated network."
@@ -188,6 +195,9 @@ class ConnectDialog(QDialog):
 
     def selected_profile(self) -> str:
         return str(self.profile_combo.currentData() or "fine")
+
+    def selected_enhanced_telemetry(self) -> bool:
+        return self.telemetry_check.isChecked()
 
 
 class MappingsDialog(QDialog):
@@ -266,6 +276,11 @@ class SettingsDialog(QDialog):
         conn_note.setObjectName("SmallLabel")
         conn_note.setWordWrap(True)
         conn_form.addRow(conn_note)
+        self.telemetry_check = QCheckBox(
+            "Request enhanced telemetry during manual piloting (~30 s on hardware)"
+        )
+        self.telemetry_check.setChecked(prefs.enhanced_telemetry)
+        conn_form.addRow(self.telemetry_check)
         tabs.addTab(conn_tab, "Connection")
 
         # Controls tab
@@ -371,6 +386,7 @@ class SettingsDialog(QDialog):
             self._on_reset() if self._on_reset is not None else PilotPreferences()
         )
         self.bind_edit.setText(defaults.default_bind_address)
+        self.telemetry_check.setChecked(defaults.enhanced_telemetry)
         idx = self.input_combo.findData(defaults.input_source)
         if idx >= 0:
             self.input_combo.setCurrentIndex(idx)
@@ -387,6 +403,7 @@ class SettingsDialog(QDialog):
     def _save_and_accept(self) -> None:
         self._result_prefs = PilotPreferences(
             default_bind_address=self.bind_edit.text().strip() or "auto",
+            enhanced_telemetry=self.telemetry_check.isChecked(),
             input_source=str(self.input_combo.currentData() or "keyboard"),
             controller_index=int(self.controller_combo.currentData() or 0),
             startup_profile=str(self.profile_combo.currentData() or "fine"),

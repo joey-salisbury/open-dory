@@ -15,6 +15,7 @@ class PilotPreferences:
     """Non-safety-critical display and launch defaults only."""
 
     default_bind_address: str = "auto"
+    enhanced_telemetry: bool = True
     input_source: str = "keyboard"
     controller_index: int = 0
     startup_profile: str = "fine"
@@ -45,6 +46,7 @@ class PreferencesStore:
 
     _ALLOWED_KEYS = (
         "connection/bind_address",
+        "connection/enhanced_telemetry",
         "controls/input_source",
         "controls/controller_index",
         "controls/startup_profile",
@@ -87,6 +89,9 @@ class PreferencesStore:
             geometry = bytes(raw_geom)
         return PilotPreferences(
             default_bind_address=bind.strip() or "auto",
+            enhanced_telemetry=_to_bool(
+                self._settings.value("connection/enhanced_telemetry", True), True
+            ),
             input_source=source,
             controller_index=index,
             startup_profile=profile,
@@ -115,6 +120,9 @@ class PreferencesStore:
         )
         self._settings.setValue(
             "connection/bind_address", prefs.default_bind_address.strip() or "auto"
+        )
+        self._settings.setValue(
+            "connection/enhanced_telemetry", bool(prefs.enhanced_telemetry)
         )
         self._settings.setValue("controls/input_source", source)
         self._settings.setValue(

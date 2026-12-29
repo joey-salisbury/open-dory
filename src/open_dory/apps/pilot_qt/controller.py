@@ -152,6 +152,9 @@ class PilotViewState:
     battery_fresh: bool = False
     battery_source: str = "none"
     battery_invalid_fields: tuple[str, ...] = ()
+    telemetry_init_status: str = "not_requested"
+    telemetry_init_detail: str = ""
+    observed_telemetry_types: tuple[str, ...] = ()
     messages_received: int = 0
     messages_dropped: int = 0
     parse_errors: int = 0
@@ -256,6 +259,94 @@ def _namespace_for_mode(
     elif mode == "udp_recovery":
         argv.extend(["--authorize-connect", "--authorize-control", "--recovery-only"])
     return build_parser().parse_args(argv)
+
+
+_TELEMETRY_TYPE_LABELS = (
+    ("heartbeat", "HEARTBEAT"),
+    ("battery", "BATTERY_STATUS"),
+    ("system_status", "SYS_STATUS"),
+    ("pressure", "SCALED_PRESSURE"),
+    ("attitude", "ATTITUDE"),
+    ("raw_imu", "RAW_IMU"),
+    ("vfr_hud", "VFR_HUD"),
+    ("status_text", "STATUSTEXT"),
+    ("mag_cal_progress", "MAG_CAL_PROGRESS"),
+    ("periodic_version", "AUTOPILOT_VERSION"),
+    ("requested_version", "AUTOPILOT_VERSION_REQ"),
+)
+
+
+def _observed_telemetry_types(
+    client: Any, extra: tuple[str, ...] = ()
+) -> tuple[str, ...]:
+    """Return sorted message types actually observed (not rate-inferred)."""
+    found: set[str] = set(extra)
+    tel = getattr(client, "telemetry", None)
+    if tel is not None:
+        for attr, label in _TELEMETRY_TYPE_LABELS:
+            if getattr(tel, attr, None) is not None:
+                found.add(label)
+    return tuple(sorted(found))
+
+
+def _initialize_with_telemetry(
+    client: DoryClient,
+    config: ControlConfig,
+    *,
+    authorize_led: bool,
+    enhanced_telemetry: bool,
+    connection: Optional[PilotConnection] = None,
+) -> None:
+    """Initialize control, optionally request rich telemetry, then start motors.
+
+    Optional telemetry-configuration failures do not block piloting when the
+    session remains connected and control-initialized. Substantive connection,
+    authorization, and session-state errors always propagate.
+    """
+    client.connect()
+    client.initialize_control(authorize_control=True, authorize_led=authorize_led)
+    if enhanced_telemetry:
+        if connection is not None:
+            connection.state = "Requesting telemetry"
+            connection.result["telemetry_init"] = {
+                "status": "requesting",
+                "detail": "Requesting vehicle telemetry streams",
+            }
+        try:
+            cfg = client.configure_telemetry(profile="rich")
+            if connection is not None:
+                connection.result["telemetry_init"] = {
+                    "status": "configured",
+                    "requests_sent": int(cfg.requests_sent),
+                    "observed_messages": tuple(cfg.observed_messages),
+                    "detail": f"Sent {cfg.requests_sent} stream requests",
+                }
+        except (ConnectionLostError, AuthorizationRequiredError):
+            raise
+        except Exception as exc:
+            status = client.status
+            if (
+                status.state != "CONNECTED"
+                or not status.native_connected
+                or status.initialization != "READY"
+            ):
+                raise
+            logging.warning(
+                "enhanced telemetry initialization failed; continuing with control init: %s",
+                exc,
+                exc_info=True,
+            )
+            if connection is not None:
+                connection.result["telemetry_init"] = {
+                    "status": "failed",
+                    "detail": str(exc) or type(exc).__name__,
+                }
+    elif connection is not None:
+        connection.result["telemetry_init"] = {
+            "status": "skipped",
+            "detail": "Disabled by preference",
+        }
+    client.motors.start(config, authorize_propulsion=True)
 
 
 class SessionCoordinator(QObject):
@@ -418,6 +509,7 @@ class SessionCoordinator(QObject):
         bind_address: Optional[str] = None,
         profile_name: Optional[str] = None,
         profile_override: Optional[Profile] = None,
+        enhanced_telemetry: Optional[bool] = None,
     ) -> bool:
         """Start one explicit session attempt in a background worker."""
         if self._connection is not None and (
@@ -461,13 +553,35 @@ class SessionCoordinator(QObject):
         self._logic_client = None
         self.input_state.interrupt()
 
+        use_telemetry = (
+            bool(self.prefs.enhanced_telemetry)
+            if enhanced_telemetry is None
+            else bool(enhanced_telemetry)
+        )
+        conn_holder: list[PilotConnection] = []
+
+        def init_fn(
+            client: DoryClient, config: ControlConfig, *, authorize_led: bool
+        ) -> None:
+            if self._initialize_fn is not initialize:
+                self._initialize_fn(client, config, authorize_led=authorize_led)
+                return
+            _initialize_with_telemetry(
+                client,
+                config,
+                authorize_led=authorize_led,
+                enhanced_telemetry=use_telemetry,
+                connection=conn_holder[0] if conn_holder else None,
+            )
+
         connection = PilotConnection(
             args,
             self.profile,
             self._client_factory,
-            self._initialize_fn,
+            init_fn,
             self._video_factory,
         )
+        conn_holder.append(connection)
         self._connection = connection
         started = connection.start(
             recovery=(mode == "udp_recovery"),
@@ -821,6 +935,24 @@ class SessionCoordinator(QObject):
         heading_raw: Optional[int] = None
         led_authorized = False
 
+        telemetry_init_info = conn.result.get("telemetry_init")
+        if isinstance(telemetry_init_info, dict):
+            telemetry_init_status = str(
+                telemetry_init_info.get("status") or "not_requested"
+            )
+            telemetry_init_detail = str(telemetry_init_info.get("detail") or "")
+            init_observed = tuple(telemetry_init_info.get("observed_messages") or ())
+        else:
+            telemetry_init_status = "not_requested"
+            telemetry_init_detail = ""
+            init_observed = ()
+
+        observed_types = (
+            _observed_telemetry_types(client, init_observed)
+            if client is not None
+            else ()
+        )
+
         if client is not None:
             cstat = client.status
             messages_received = int(cstat.messages_received)
@@ -935,6 +1067,9 @@ class SessionCoordinator(QObject):
                 battery_fresh=battery_fresh,
                 battery_source=battery_source,
                 battery_invalid_fields=battery_invalid,
+                telemetry_init_status=telemetry_init_status,
+                telemetry_init_detail=telemetry_init_detail,
+                observed_telemetry_types=observed_types,
                 messages_received=messages_received,
                 messages_dropped=messages_dropped,
                 parse_errors=parse_errors,
@@ -982,9 +1117,13 @@ class SessionCoordinator(QObject):
                     "Initializing session..."
                     if conn.state == "Initializing"
                     else (
-                        "Running restricted disarm-only recovery..."
-                        if conn.recovery
-                        else "Vehicle state unknown; unavailable is not disarmed."
+                        "Requesting vehicle telemetry (may take ~30 s on hardware)..."
+                        if conn.state == "Requesting telemetry"
+                        else (
+                            "Running restricted disarm-only recovery..."
+                            if conn.recovery
+                            else "Vehicle state unknown; unavailable is not disarmed."
+                        )
                     )
                 )
             )
@@ -1012,6 +1151,9 @@ class SessionCoordinator(QObject):
             battery_fresh=battery_fresh,
             battery_source=battery_source,
             battery_invalid_fields=battery_invalid,
+            telemetry_init_status=telemetry_init_status,
+            telemetry_init_detail=telemetry_init_detail,
+            observed_telemetry_types=observed_types,
             messages_received=messages_received,
             messages_dropped=messages_dropped,
             parse_errors=parse_errors,

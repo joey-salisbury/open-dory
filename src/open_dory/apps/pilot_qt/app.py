@@ -196,6 +196,7 @@ def create_main_window(coordinator: Any, *, preferences_store: Any) -> Any:
             dialog = ConnectDialog(
                 bind_address=self.coordinator.prefs.default_bind_address,
                 profile_name=self.coordinator.profile.name,
+                enhanced_telemetry=self.coordinator.prefs.enhanced_telemetry,
                 parent=self,
             )
             if dialog.exec() == ConnectDialog.DialogCode.Accepted:
@@ -203,6 +204,7 @@ def create_main_window(coordinator: Any, *, preferences_store: Any) -> Any:
                     dialog.selected_mode(),
                     bind_address=dialog.selected_bind_address(),
                     profile_name=dialog.selected_profile(),
+                    enhanced_telemetry=dialog.selected_enhanced_telemetry(),
                 )
 
         def _open_mappings(self) -> None:

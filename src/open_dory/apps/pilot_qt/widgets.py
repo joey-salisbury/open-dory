@@ -306,7 +306,8 @@ class FooterBar(QFrame):
         self.cancel_btn.setVisible(view.can_cancel)
         self.cancel_btn.setText(
             "Cancel (F6)"
-            if view.connection_state in ("Connecting", "Initializing")
+            if view.connection_state
+            in ("Connecting", "Initializing", "Requesting telemetry")
             else "Disconnect (F6)"
         )
         self.recovery_btn.setEnabled(view.can_recover)
@@ -344,10 +345,20 @@ class DiagnosticsDrawer(QFrame):
             if view.bounds_rc
             else "inactive"
         )
+        types_txt = (
+            ",".join(view.observed_telemetry_types)
+            if view.observed_telemetry_types
+            else "none"
+        )
+        init_txt = view.telemetry_init_status
+        if view.telemetry_init_detail:
+            init_txt += f" ({view.telemetry_init_detail})"
         lines = [
             f"state={view.connection_state}  session={view.session_mode}  "
             f"phase={view.transition_phase}  observed_armed={view.observed_armed}  "
             f"fresh={view.fresh}  revoked={view.revoked}  inhibited={view.movement_inhibited}",
+            f"telemetry_init={init_txt}",
+            f"observed_types={types_txt}",
             f"messages received={view.messages_received} dropped={view.messages_dropped} "
             f"parse_errors={view.parse_errors}  "
             f"battery_source={view.battery_source} invalid={list(view.battery_invalid_fields)}",

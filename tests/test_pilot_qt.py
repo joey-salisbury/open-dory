@@ -513,6 +513,8 @@ def test_ui_human_paced_buttons_and_keyboard_events(tmp_path):
         _wait_until(
             app,
             lambda: coordinator.current_view.connection_state == "Ready/disarmed"
+            and coordinator.current_view.can_arm
+            and window.control_dock.arm_btn.isEnabled()
             and not window.viewport.state_card.isVisible(),
         )
         assert coordinator.current_view.simulated
@@ -846,3 +848,194 @@ def test_simplified_overlay_fullscreen_hud_and_connect_dialog():
         "RC" not in lbl and "120" not in lbl and "400" not in lbl for lbl in labels
     )
     dlg.close()
+
+
+def test_initialize_with_telemetry_ordering_and_failures():
+    pytest.importorskip("PySide6")
+    from types import SimpleNamespace
+
+    from open_dory.apps.pilot_qt.controller import _initialize_with_telemetry
+    from open_dory.exceptions import AuthorizationRequiredError, ConnectionLostError
+    from open_dory.motors import ControlConfig
+
+    def make_client(cfg_effect=None, state="CONNECTED", init="READY", native=True):
+        order = []
+        client = SimpleNamespace(
+            status=SimpleNamespace(
+                state=state, native_connected=native, initialization=init
+            ),
+            connect=lambda: order.append("connect"),
+            initialize_control=lambda **kw: order.append(("init", kw)),
+            configure_telemetry=lambda profile="rich": (
+                order.append(("telemetry", profile)),
+                (
+                    (_ for _ in ()).throw(cfg_effect)
+                    if cfg_effect is not None
+                    else SimpleNamespace(
+                        requests_sent=40,
+                        observed_messages=("HEARTBEAT", "BATTERY_STATUS"),
+                    )
+                ),
+            )[1],
+            motors=SimpleNamespace(
+                start=lambda cfg, **kw: order.append(("motors", kw))
+            ),
+        )
+        return client, order
+
+    # Normal ordering: connect -> initialize_control -> configure_telemetry -> motors.start
+    c, order = make_client()
+    conn = SimpleNamespace(state="Initializing", result={})
+    _initialize_with_telemetry(
+        c, ControlConfig(), authorize_led=True, enhanced_telemetry=True, connection=conn
+    )
+    assert [x if isinstance(x, str) else x[0] for x in order] == [
+        "connect",
+        "init",
+        "telemetry",
+        "motors",
+    ]
+    assert conn.result["telemetry_init"]["status"] == "configured"
+    assert conn.result["telemetry_init"]["requests_sent"] == 40
+
+    # Skipped by preference: configure_telemetry not called, motors still start.
+    c, order = make_client()
+    conn = SimpleNamespace(state="Initializing", result={})
+    _initialize_with_telemetry(
+        c,
+        ControlConfig(),
+        authorize_led=True,
+        enhanced_telemetry=False,
+        connection=conn,
+    )
+    assert [x if isinstance(x, str) else x[0] for x in order] == [
+        "connect",
+        "init",
+        "motors",
+    ]
+    assert conn.result["telemetry_init"]["status"] == "skipped"
+
+    # Optional telemetry TimeoutError while healthy still allows piloting.
+    c, order = make_client(cfg_effect=TimeoutError("stream timeout"))
+    conn = SimpleNamespace(state="Initializing", result={})
+    _initialize_with_telemetry(
+        c, ControlConfig(), authorize_led=True, enhanced_telemetry=True, connection=conn
+    )
+    assert conn.result["telemetry_init"]["status"] == "failed"
+    assert any(isinstance(x, tuple) and x[0] == "motors" for x in order)
+
+    # Substantive connection/authorization failures MUST propagate without starting motors.
+    for exc in (ConnectionLostError("lost"), AuthorizationRequiredError("denied")):
+        c, order = make_client(cfg_effect=exc)
+        with pytest.raises(type(exc)):
+            _initialize_with_telemetry(
+                c, ControlConfig(), authorize_led=True, enhanced_telemetry=True
+            )
+        assert not any(isinstance(x, tuple) and x[0] == "motors" for x in order)
+
+    # Session no longer healthy after error must also propagate.
+    c, order = make_client(cfg_effect=RuntimeError("boom"), state="FAILED")
+    with pytest.raises(RuntimeError, match="boom"):
+        _initialize_with_telemetry(
+            c, ControlConfig(), authorize_led=True, enhanced_telemetry=True
+        )
+    assert not any(isinstance(x, tuple) and x[0] == "motors" for x in order)
+
+
+def test_simulation_receives_rich_telemetry_and_skip_preference(tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PilotPreferences, PreferencesStore
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "tel.ini"), QSettings.Format.IniFormat)
+    )
+    assert store.load().enhanced_telemetry is True
+    store.save(PilotPreferences(enhanced_telemetry=False))
+    assert store.load().enhanced_telemetry is False
+    assert store.reset().enhanced_telemetry is True
+
+    coord = SessionCoordinator(preferences=store)
+    try:
+        # Default enhanced_telemetry=True streams synthetic rich observations.
+        assert coord.start_session("simulation")
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Ready/disarmed"
+            and coord.current_view.battery_remaining is not None,
+        )
+        view = coord.current_view
+        assert view.telemetry_init_status == "configured"
+        assert view.battery_remaining == 80
+        assert view.battery_voltage_mv == 12000
+        assert view.battery_source == "BATTERY_STATUS"
+        assert view.pressure_abs is not None
+        assert view.attitude_raw is not None
+        assert "BATTERY_STATUS" in view.observed_telemetry_types
+        assert "ATTITUDE" in view.observed_telemetry_types
+        assert "SCALED_PRESSURE" in view.observed_telemetry_types
+
+        coord.cancel_or_disconnect()
+        _wait_until(app, lambda: coord.current_view.connection_state == "Not connected")
+
+        # Explicit skip omits configure_telemetry while still reaching Ready/disarmed.
+        assert coord.start_session("simulation", enhanced_telemetry=False)
+        _wait_until(
+            app, lambda: coord.current_view.connection_state == "Ready/disarmed"
+        )
+        skipped = coord.current_view
+        assert skipped.telemetry_init_status == "skipped"
+        assert skipped.battery_remaining is None
+        assert "HEARTBEAT" in skipped.observed_telemetry_types
+        assert "BATTERY_STATUS" not in skipped.observed_telemetry_types
+    finally:
+        coord.close()
+
+
+def test_observation_only_never_configures_telemetry(tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    calls = []
+
+    def create(**kwargs):
+        client = DoryClient(transport="memory", video=kwargs["video"])
+        orig_init = client.initialize_control
+        orig_cfg = client.configure_telemetry
+        orig_start = client.motors.start
+
+        def wrapped_init(**kw):
+            calls.append("init")
+            return orig_init(**kw)
+
+        def wrapped_cfg(*a, **kw):
+            calls.append("configure_telemetry")
+            return orig_cfg(*a, **kw)
+
+        def wrapped_start(*a, **kw):
+            calls.append("motors_start")
+            return orig_start(*a, **kw)
+
+        client.initialize_control = wrapped_init  # type: ignore[method-assign]
+        client.configure_telemetry = wrapped_cfg  # type: ignore[method-assign]
+        client.motors.start = wrapped_start  # type: ignore[method-assign]
+        return client
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "obs.ini"), QSettings.Format.IniFormat)
+    )
+    coord = SessionCoordinator(preferences=store, client_factory=create)
+    try:
+        assert coord.start_session("udp_observe", bind_address="192.168.1.10")
+        _wait_until(app, lambda: coord.current_view.connection_state == "Observing")
+        assert calls == []
+        assert coord.current_view.telemetry_init_status == "not_requested"
+        assert not coord.current_view.controls_enabled
+    finally:
+        coord.close()

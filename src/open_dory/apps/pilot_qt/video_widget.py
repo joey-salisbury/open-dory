@@ -64,7 +64,7 @@ def _status_text_and_tone(view: PilotViewState) -> tuple[str, str]:
         return "● Ready / Disarmed", "ready"
     if state == "Observing":
         return "● Observing (Read-only)", "info"
-    if state in ("Connecting", "Initializing"):
+    if state in ("Connecting", "Initializing", "Requesting telemetry"):
         return f"◌ {state}", "info"
     if state == "Recovery/disarm":
         return "▲ Recovery / Disarm", "armed"
@@ -386,7 +386,7 @@ class StateCard(QFrame):
             warning_text = "; ".join(view.cleanup_errors)
             show_warning = True
             footnote = "Vehicle physical state UNKNOWN; local closure is not physical stopping."
-        elif state in ("Connecting", "Initializing"):
+        elif state in ("Connecting", "Initializing", "Requesting telemetry"):
             eyebrow = (
                 "SIMULATION" if view.session_mode == "simulation" else "VEHICLE LINK"
             )
@@ -468,7 +468,9 @@ class StateCard(QFrame):
         self.retry_btn.setEnabled(view.can_retry)
         self.cancel_btn.setVisible(show_cancel)
         self.cancel_btn.setEnabled(
-            view.can_cancel if state in ("Connecting", "Initializing") else True
+            view.can_cancel
+            if state in ("Connecting", "Initializing", "Requesting telemetry")
+            else True
         )
         self.recovery_btn.setVisible(show_recovery)
         self.recovery_btn.setEnabled(view.can_recover)
