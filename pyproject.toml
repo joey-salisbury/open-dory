@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "open-dory"
-version = "0.1.0rc1"
+version = "0.1.0"
 description = "OpenDory: an independent, unofficial Python SDK for the CHASING DORY ROV"
 readme = "README.md"
 requires-python = ">=3.12"

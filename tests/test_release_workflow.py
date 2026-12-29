@@ -62,10 +62,13 @@ def test_publishing_boundaries_remain_explicit():
     assert "python -m build" not in publishers
     assert "password:" not in WORKFLOW
     for command in (
+        "libegl1",
+        ".[dev,client,video,piloting,gui]",
         "tools/run_offline_tests.py",
         "python -m twine check --strict dist/*",
         "tools/check_release.py dist",
         "tools/verify_install.py dist --core-only",
         "tools/verify_install.py dist",
+        "tools/verify_install.py dist --gui",
     ):
         assert command in build

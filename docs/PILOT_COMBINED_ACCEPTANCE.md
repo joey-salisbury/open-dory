@@ -153,7 +153,7 @@ evidence; this checklist does not prescribe reconnecting to an armed vehicle.
 
 ## Remaining qualifications and merge order
 
-The initiating connection-loss cause remains unresolved (#54). Offline mocks and
+The initiating connection-loss cause remains unresolved. Offline mocks and
 memory operation cannot establish physical recovery interoperability, HTTP grant
 exclusivity/ownership release, stopping, pitch polarity/range or an accepted
 Fine/Cruise physical envelope. Recovery-only testing here is offline; armed

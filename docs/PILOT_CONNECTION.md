@@ -1,7 +1,7 @@
 # Pilot connection lifecycle and restricted recovery
 
-**Release blocker [#54](https://github.com/joey-salisbury/open-dory/issues/54)
-remains open. Recovery interoperability is not physically validated.** This work
+**The recurrent connection-loss and recovery qualification remains open.
+Recovery interoperability is not physically validated.** This work
 does not establish the initiating cause of the recurrent communications failure.
 
 ## Ordinary operation
@@ -105,9 +105,7 @@ movement, normal disarm, independent physical observation and preserved logs.
 Do not deliberately induce armed communications loss or an armed recovery handoff
 without a separate scoped safety review. No TP-Link comparison is a prerequisite.
 
-Related: [#9](https://github.com/joey-salisbury/open-dory/issues/9),
-[#10](https://github.com/joey-salisbury/open-dory/issues/10),
-[#11](https://github.com/joey-salisbury/open-dory/issues/11),
-[#13](https://github.com/joey-salisbury/open-dory/issues/13),
-[#14](https://github.com/joey-salisbury/open-dory/issues/14),
-[#38](https://github.com/joey-salisbury/open-dory/issues/38).
+Related future work covers automatic local interface selection, transport
+bind-address overrides (including video SDP limitations), control timing and
+stall diagnostics, ownership lifecycle characterization, physical stop and
+input-loss measurement, and device discovery.
