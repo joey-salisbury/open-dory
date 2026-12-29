@@ -6,6 +6,12 @@ Applications should use public APIs and must not add competing transport writers
 
 ## Lifecycle and initialization
 
+> **Safety limitation:** OpenDory is experimental software; thrusters may remain
+> engaged if communications are lost, the application closes, or a failure
+> occurs. Protocol disarm ACKs and `close()` do not confirm physical stopping,
+> and restricted recovery is not physically validated. See
+> [operating limitations](VALIDATION.md#operating-limitations).
+
 For an explicit disarm-only session, see [restricted recovery](PILOT_CONNECTION.md).
 `initialize_recovery(authorize_disarm=True)` is separate from normal readiness;
 `client.recovery.disarm()` requests once with bounded protocol confirmation.

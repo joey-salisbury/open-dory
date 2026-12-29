@@ -5,10 +5,12 @@ with `opendory-pilot-qt` retained as a compatibility alias. The earlier SDL
 application remains available as `opendory-pilot-legacy` (`open-dory[video,piloting]`)
 for troubleshooting and regression testing.
 
-> **Qualification status:** Recovery interoperability (`initialize_recovery()` and
-> **Recovery (F7)**) is **not physically validated**. HTTP control-grant exclusivity
-> and remote ownership release remain unestablished, and the initiating cause of
-> recurrent connection loss remains unresolved.
+> **Qualification status:** During testing, thrusters remained engaged following
+> an application failure. Recovery interoperability (`initialize_recovery()` and
+> **Recovery (F7)**) is **not physically validated**, HTTP control-grant
+> exclusivity and remote ownership release remain unestablished, and the
+> initiating cause of connection loss remains unresolved. See
+> [operating limitations](VALIDATION.md#operating-limitations).
 
 ## Starting and authorizing a session
 
@@ -156,14 +158,20 @@ It does not run the normal version/warm-up sequence or create a motor runtime.
 
 ## Limitations and safety qualifications
 
+See [operating limitations](VALIDATION.md#operating-limitations) for the
+authoritative summary. Key session-level qualifications:
+
 - **Physical recovery is unvalidated:** Neither `Recovery (F7)` nor
-  `initialize_recovery()` has been physically validated on hardware.
+  `initialize_recovery()` has been physically validated on hardware. Do not rely
+  exclusively on either OpenDory or the official CHASING application as an
+  emergency stopping mechanism.
 - **Disarm and cleanup are not physical stopping:** Protocol disarm ACKs,
-  `CONFIRMED_DISARMED`, centered commands, and local cleanup do not prove zero
-  thrust or physical cessation.
+  `CONFIRMED_DISARMED`, centered commands, and local closure do not prove zero
+  thrust or physical cessation; a prior successful official-app intervention
+  does not guarantee future recovery.
 - **Ownership is unestablished:** HTTP grant exclusivity, remote ownership
   release, and competing-controller behavior remain unresolved. No force
   takeover, ownership renewal, or calibration is implemented.
-- **Connection loss:** The initiating cause of recurrent connection loss remains
+- **Connection loss:** The initiating cause of connection loss remains
   unresolved. Do not deliberately interrupt armed communications or attempt an
   armed recovery handoff outside a separately reviewed safety procedure.
