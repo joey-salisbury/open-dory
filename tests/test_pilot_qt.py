@@ -1,0 +1,692 @@
+"""Offline tests for the optional Qt OpenDory Pilot shell (sockets blocked)."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from open_dory.apps.pilot_qt import app as qt_app
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+
+
+def test_missing_pyside6_exits_cleanly_before_resources(monkeypatch, capsys):
+    monkeypatch.delitem(qt_app.sys.modules, "PySide6", raising=False)
+    monkeypatch.setattr(
+        qt_app.importlib.util,
+        "find_spec",
+        lambda name: None if name == "PySide6" else object(),
+    )
+    with pytest.raises(SystemExit) as error:
+        qt_app.main([])
+    assert error.value.code == 2
+    err = capsys.readouterr().err
+    assert "open-dory[video,piloting,gui]" in err
+    assert "Traceback" not in err
+
+
+def test_qt_app_uses_public_sdk_and_not_examples():
+    root = Path(qt_app.__file__).parent
+    for path in root.glob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "from examples" not in text, path.name
+        assert "from open_dory._" not in text, path.name
+
+
+def test_cli_explicit_flag_detection():
+    assert not qt_app._has_explicit_session_flags([])
+    assert not qt_app._has_explicit_session_flags(["--profile", "fine"])
+    assert qt_app._has_explicit_session_flags(["--transport", "memory"])
+    assert qt_app._has_explicit_session_flags(["--transport=udp"])
+    assert qt_app._has_explicit_session_flags(["--authorize-connect"])
+    assert qt_app._has_explicit_session_flags(["--recovery-only"])
+
+
+def _qapp():
+    qt_widgets = pytest.importorskip("PySide6.QtWidgets")
+    existing = qt_widgets.QApplication.instance()
+    if existing is not None:
+        return existing
+    return qt_widgets.QApplication([])
+
+
+def _wait_until(app, predicate, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()
+        if predicate():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition not met before timeout")
+
+
+def test_preferences_allowlist_and_reset(tmp_path):
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QSettings
+
+    from open_dory.apps.pilot_qt.settings import PilotPreferences, PreferencesStore
+
+    ini = tmp_path / "prefs.ini"
+    qsettings = QSettings(str(ini), QSettings.Format.IniFormat)
+    store = PreferencesStore(qsettings)
+    assert store.load() == PilotPreferences()
+
+    saved = PilotPreferences(
+        default_bind_address="192.168.1.42",
+        input_source="gamepad",
+        controller_index=1,
+        startup_profile="cruise",
+        show_telemetry_overlay=False,
+        show_unvalidated_telemetry=True,
+        diagnostics_expanded=True,
+    )
+    store.save(saved)
+    loaded = store.load()
+    assert loaded.default_bind_address == "192.168.1.42"
+    assert loaded.input_source == "gamepad"
+    assert loaded.controller_index == 1
+    assert loaded.startup_profile == "cruise"
+    assert not loaded.show_telemetry_overlay
+    assert loaded.show_unvalidated_telemetry
+    assert loaded.diagnostics_expanded
+
+    # Verify forbidden safety keys are never stored.
+    text = ini.read_text(encoding="utf-8").lower()
+    for forbidden in ("armed", "authority", "token", "pitch", "authorize", "led"):
+        assert forbidden not in text
+
+    defaults = store.reset()
+    assert defaults == PilotPreferences()
+    assert store.load() == PilotPreferences()
+
+
+def test_qt_input_state_mappings_focus_and_opposite_keys():
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import Qt
+
+    from open_dory.apps.pilot_qt.input_qt import GamepadPoll, QtInputState
+
+    state = QtInputState()
+    assert state.key_press(Qt.Key.Key_W)
+    assert state.key_press(Qt.Key.Key_D)
+    assert state.key_press(Qt.Key.Key_R)
+    assert state.key_press(Qt.Key.Key_E)
+    sample = state.build_sample(source="keyboard", now=10.0)
+    assert sample.axes == (1.0, 1.0, 1.0)
+    assert sample.pitch_up == 1.0 and sample.pitch_down == 0.0
+    assert sample.focused and sample.connected and not sample.interrupted
+
+    # Opposite keys mark sample interrupted.
+    state.key_press(Qt.Key.Key_S)
+    opp = state.build_sample(source="keyboard", now=10.02)
+    assert opp.interrupted
+
+    # Focus loss clears held keys and interrupts.
+    state.set_focused(False)
+    lost = state.build_sample(source="keyboard", now=10.04)
+    assert not lost.focused and lost.interrupted and lost.axes == (0.0, 0.0, 0.0)
+
+    # Gamepad poll integrates with Qt focus and Escape disarm.
+    state.set_focused(True)
+    state.key_press(Qt.Key.Key_Escape)
+    gp = GamepadPoll(
+        attached=True,
+        interrupted=False,
+        axes=(0.5, -0.25, 0.1),
+        pitch_up=0.7,
+        pitch_down=0.0,
+        start=True,
+        disarm=False,
+        pitch_reset=True,
+        led_toggle=True,
+        profile_toggle=True,
+    )
+    gs = state.build_sample(source="gamepad", gamepad=gp, now=10.06)
+    assert gs.axes == (0.5, -0.25, 0.1)
+    assert gs.pitch_up == 0.7
+    assert gs.start and gs.disarm and gs.pitch_reset and gs.led_toggle
+    assert gs.profile_toggle and gs.connected and gs.focused
+
+    # Detached gamepad interrupts cleanly.
+    detached = state.build_sample(
+        source="gamepad",
+        gamepad=GamepadPoll(attached=False, interrupted=True),
+        now=10.08,
+    )
+    assert not detached.connected and detached.interrupted
+
+
+def test_gamepad_backend_displayless_enumeration_and_cleanup():
+    pytest.importorskip("PySide6")
+    from open_dory.apps.pilot_qt.input_qt import GamepadBackend
+
+    backend = GamepadBackend()
+    try:
+        assert backend.initialize()
+        items = backend.list_controllers()
+        assert isinstance(items, list)
+        # Opening an absent index must fail explicitly rather than silently fall back.
+        with pytest.raises((ValueError, RuntimeError)):
+            backend.open(99)
+    finally:
+        backend.close()
+
+
+def test_connect_dialog_modes_and_settings_dialog(tmp_path):
+    _qapp()
+    from open_dory.apps.pilot_qt.dialogs import (
+        ConnectDialog,
+        MappingsDialog,
+        SettingsDialog,
+    )
+    from open_dory.apps.pilot_qt.settings import PilotPreferences
+
+    dlg = ConnectDialog(bind_address="192.168.1.25", profile_name="fine")
+    assert dlg.selected_mode() == "udp_manual"
+    assert dlg.selected_bind_address() == "192.168.1.25"
+    assert dlg.selected_profile() == "fine"
+    dlg.observe_radio.setChecked(True)
+    assert dlg.selected_mode() == "udp_observe"
+    assert not dlg.profile_combo.isEnabled()
+    dlg.recovery_radio.setChecked(True)
+    assert dlg.selected_mode() == "udp_recovery"
+    dlg.close()
+
+    mdlg = MappingsDialog()
+    mdlg.close()
+
+    sdlg = SettingsDialog(PilotPreferences(), [])
+    assert sdlg.preferences().startup_profile == "fine"
+    sdlg.close()
+
+
+def test_simulation_lifecycle_controls_stall_safety_and_fullscreen(tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat)
+    )
+    coordinator = SessionCoordinator(preferences=store)
+    window = qt_app.create_main_window(coordinator, preferences_store=store)
+    try:
+        # Option A: launches cleanly into disconnected state.
+        view = coordinator.current_view
+        assert view.connection_state == "Not connected"
+        assert view.session_mode == "none"
+        assert not view.controls_enabled
+        assert window.viewport.state_card.isVisibleTo(window)
+
+        # Start simulation -> ready/disarmed -> live frame arrives.
+        frames = []
+        coordinator.frame_ready.connect(frames.append)
+        assert coordinator.start_session("simulation")
+        _wait_until(
+            app,
+            lambda: coordinator.current_view.connection_state == "Ready/disarmed"
+            and len(frames) >= 1,
+        )
+        view = coordinator.current_view
+        assert view.simulated
+        assert view.controls_enabled
+        assert view.can_arm and view.can_disarm
+        assert view.mode == "fine"
+        assert not view.video_stale
+
+        # Arm explicitly via button handler.
+        coordinator.request_arm()
+        _wait_until(app, lambda: coordinator.current_view.connection_state == "Armed")
+        assert coordinator.current_view.observed_armed is True
+
+        # Switch Fine -> Cruise (neutral sticks allowed).
+        coordinator.set_mode("cruise")
+        coordinator._emit_view_state()
+        app.processEvents()
+        assert coordinator.current_view.mode == "cruise"
+
+        # Deflect movement after one neutral ARMED tick clears post-arm recovery.
+        from PySide6.QtCore import Qt
+
+        coordinator._on_control_tick()
+        coordinator.input_state.key_press(Qt.Key.Key_W)
+        coordinator._on_control_tick()
+        assert coordinator.logic is not None
+        assert coordinator.logic.intent[0] > 0
+        # Simulate GUI/timer stall past 0.25s control lifetime.
+        time.sleep(0.30)
+        coordinator._on_control_tick()
+        assert coordinator.logic.intent == (0.0, 0.0, 0.0)
+        assert coordinator.logic.recovery is True
+
+        # Increase Fine -> Cruise while deflected must remain pending.
+        coordinator.input_state.key_release(Qt.Key.Key_W)
+        coordinator._on_control_tick()
+        coordinator.set_mode("fine")
+        coordinator.input_state.key_press(Qt.Key.Key_W)
+        coordinator.set_mode("cruise")
+        assert coordinator.logic.mode == "fine"
+        assert coordinator.logic.pending_mode == "cruise"
+        coordinator.input_state.key_release(Qt.Key.Key_W)
+        coordinator._on_control_tick()
+        assert coordinator.logic.mode == "cruise"
+        assert coordinator.logic.pending_mode is None
+
+        # Toggle LED (commanded) and pitch reset.
+        coordinator.toggle_led()
+        coordinator.reset_pitch()
+        coordinator._emit_view_state()
+        app.processEvents()
+        assert coordinator.current_view.commanded_led is True
+
+        # Fullscreen retains essential connection/arming pill.
+        window.show()
+        window._toggle_fullscreen()
+        app.processEvents()
+        assert window.viewport.fullscreen_pill.isVisible()
+        assert "ARMED" in window.viewport.fullscreen_pill.status_label.text()
+        assert window.header.isHidden()
+        window._toggle_fullscreen()
+        app.processEvents()
+        assert not window.viewport.fullscreen_pill.isVisible()
+        assert not window.header.isHidden()
+
+        # Overlay and diagnostics toggles work.
+        window._on_overlay_toggled(False)
+        window.viewport.set_overlay_enabled(False)
+        assert not window.viewport.overlay.isVisible()
+        window._on_diagnostics_toggled(True)
+        assert window.diagnostics.isVisible()
+        assert "owner=" in window.diagnostics.text.toPlainText()
+
+        # Explicit disarm.
+        coordinator.request_disarm()
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Ready/disarmed"
+        )
+        assert coordinator.current_view.observed_armed is False
+
+        # Disconnect cleanly.
+        coordinator.cancel_or_disconnect()
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Not connected"
+        )
+    finally:
+        window.close()
+        coordinator.close()
+
+
+def test_observation_only_and_recovery_modes_mocked(tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    created = []
+
+    def create(**kwargs):
+        created.append(kwargs)
+        # Always force memory transport in offline tests regardless of mode flag.
+        client = DoryClient(transport="memory", video=kwargs["video"])
+        return client
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "modes.ini"), QSettings.Format.IniFormat)
+    )
+    coordinator = SessionCoordinator(
+        preferences=store,
+        client_factory=create,
+    )
+    try:
+        # Observation-only: authorizes connect only, NO control/propulsion/LED.
+        assert coordinator.start_session("udp_observe", bind_address="192.168.1.10")
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Observing"
+        )
+        assert created[-1]["authorize_connect"] is True
+        assert created[-1]["video"] is True
+        view = coordinator.current_view
+        assert view.session_mode == "observation"
+        assert not view.controls_enabled
+        assert not view.can_arm
+        assert not view.can_control_lights
+        assert coordinator.logic is None
+        coordinator.cancel_or_disconnect()
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Not connected"
+        )
+
+        # Restricted recovery: connects without video and executes single disarm.
+        assert coordinator.start_session("udp_recovery", bind_address="192.168.1.10")
+        _wait_until(
+            app,
+            lambda: coordinator.current_view.recovery_outcome != ""
+            and not coordinator.current_view.busy,
+        )
+        assert created[-1]["authorize_connect"] is True
+        assert created[-1]["video"] is False
+        assert not coordinator.current_view.controls_enabled
+        assert not coordinator.current_view.can_arm
+    finally:
+        coordinator.close()
+
+
+def test_namespace_mapping_never_overgrants():
+    pytest.importorskip("PySide6")
+    from open_dory.apps.pilot_qt.controller import _namespace_for_mode
+
+    sim = _namespace_for_mode(
+        "simulation",
+        "auto",
+        profile_name="fine",
+        input_source="keyboard",
+        controller_index=0,
+    )
+    assert sim.transport == "memory" and not sim.authorize_connect
+
+    obs = _namespace_for_mode(
+        "udp_observe",
+        "auto",
+        profile_name="fine",
+        input_source="keyboard",
+        controller_index=0,
+    )
+    assert obs.transport == "udp"
+    assert (
+        obs.authorize_connect
+        and not obs.authorize_control
+        and not obs.authorize_propulsion
+        and not obs.authorize_led
+    )
+
+    rec = _namespace_for_mode(
+        "udp_recovery",
+        "auto",
+        profile_name="fine",
+        input_source="keyboard",
+        controller_index=0,
+    )
+    assert rec.transport == "udp"
+    assert rec.authorize_connect and rec.authorize_control and rec.recovery_only
+    assert not rec.authorize_propulsion and not rec.authorize_led
+
+    man = _namespace_for_mode(
+        "udp_manual",
+        "192.168.1.5",
+        profile_name="cruise",
+        input_source="gamepad",
+        controller_index=1,
+    )
+    assert man.transport == "udp"
+    assert (
+        man.authorize_connect
+        and man.authorize_control
+        and man.authorize_propulsion
+        and man.authorize_led
+    )
+    assert man.bind_address == "192.168.1.5"
+    assert man.profile == "cruise"
+    assert man.input == "gamepad" and man.controller_index == 1
+
+
+def test_stale_video_and_failure_states_in_viewport(tmp_path):
+    _qapp()
+    from open_dory.apps.pilot_qt.controller import PilotViewState
+    from open_dory.apps.pilot_qt.video_widget import VideoViewport
+
+    viewport = VideoViewport()
+    viewport.resize(960, 540)
+
+    # Stale video while connected shows explicit banner.
+    viewport.update_state(
+        PilotViewState(
+            connection_state="Ready/disarmed",
+            session_mode="simulation",
+            controls_enabled=True,
+            video_age=4.2,
+            video_stale=True,
+        )
+    )
+    assert not viewport.stale_banner.isHidden()
+    assert "STALE VIDEO" in viewport.stale_banner.text()
+
+    # Connection failed shows warning and recovery/retry controls.
+    viewport.update_state(
+        PilotViewState(
+            connection_state="Connection failed",
+            session_mode="manual",
+            error_detail="route unavailable",
+            can_connect=True,
+            can_retry=True,
+            can_recover=True,
+        )
+    )
+    assert not viewport.state_card.isHidden()
+    assert "UNKNOWN" in viewport.state_card.warning.text()
+    assert not viewport.state_card.retry_btn.isHidden()
+    assert not viewport.state_card.recovery_btn.isHidden()
+    viewport.close()
+
+
+def _human_click(app, widget, hold_seconds: float = 0.15) -> None:
+    """Press, pump the Qt event loop across multiple UI timer ticks, then release."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    QTest.mousePress(widget, Qt.MouseButton.LeftButton)
+    deadline = time.monotonic() + hold_seconds
+    while time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    QTest.mouseRelease(widget, Qt.MouseButton.LeftButton)
+    app.processEvents()
+
+
+def test_ui_human_paced_buttons_and_keyboard_events(tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtTest import QTest
+
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "ui_clicks.ini"), QSettings.Format.IniFormat)
+    )
+    coordinator = SessionCoordinator(preferences=store)
+    window = qt_app.create_main_window(coordinator, preferences_store=store)
+    try:
+        window.show()
+        app.processEvents()
+
+        # Regression test: a 150ms human-paced click spans >2 ticks of the 66ms UI timer.
+        _human_click(app, window.viewport.state_card.simulate_btn)
+        _wait_until(
+            app,
+            lambda: coordinator.current_view.connection_state == "Ready/disarmed"
+            and not window.viewport.state_card.isVisible(),
+        )
+        assert coordinator.current_view.simulated
+        assert coordinator.current_view.session_mode == "simulation"
+
+        # Click real ControlDock buttons (no direct controller calls).
+        _human_click(app, window.control_dock.arm_btn, hold_seconds=0.09)
+        _wait_until(app, lambda: coordinator.current_view.connection_state == "Armed")
+
+        _human_click(app, window.control_dock.cruise_btn, hold_seconds=0.09)
+        _wait_until(app, lambda: coordinator.current_view.mode == "cruise")
+
+        _human_click(app, window.control_dock.lights_btn, hold_seconds=0.09)
+        _wait_until(app, lambda: coordinator.current_view.commanded_led is True)
+
+        # Verify Qt keyPress / keyRelease events drive PilotInputState.
+        QTest.keyPress(window, Qt.Key.Key_W)
+        assert coordinator.input_state.build_sample(source="keyboard").axes[0] == 1.0
+        QTest.keyRelease(window, Qt.Key.Key_W)
+        assert coordinator.input_state.build_sample(source="keyboard").axes[0] == 0.0
+
+        # Escape key disarms via real event handling.
+        QTest.keyPress(window, Qt.Key.Key_Escape)
+        coordinator._on_control_tick()
+        QTest.keyRelease(window, Qt.Key.Key_Escape)
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Ready/disarmed"
+        )
+
+        # Re-arm and disarm through the explicit Disarm button.
+        _human_click(app, window.control_dock.arm_btn, hold_seconds=0.09)
+        _wait_until(app, lambda: coordinator.current_view.connection_state == "Armed")
+        _human_click(app, window.control_dock.disarm_btn, hold_seconds=0.09)
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Ready/disarmed"
+        )
+
+        # Disconnect through Footer button.
+        _human_click(app, window.footer.cancel_btn, hold_seconds=0.09)
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Not connected"
+        )
+    finally:
+        window.close()
+        coordinator.close()
+
+
+def test_ui_connect_button_opens_dialog_without_hardware(monkeypatch, tmp_path):
+    app = _qapp()
+    from PySide6.QtCore import QSettings
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt import dialogs
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    created = []
+
+    def mock_client(**kwargs):
+        created.append(kwargs)
+        return DoryClient(transport="memory", video=kwargs["video"])
+
+    opened = []
+
+    def fake_exec(self):
+        opened.append(self.windowTitle())
+        self.observe_radio.setChecked(True)
+        self.bind_edit.setText("192.168.1.33")
+        return dialogs.ConnectDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(dialogs.ConnectDialog, "exec", fake_exec)
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "connect_btn.ini"), QSettings.Format.IniFormat)
+    )
+    coordinator = SessionCoordinator(preferences=store, client_factory=mock_client)
+    window = qt_app.create_main_window(coordinator, preferences_store=store)
+    try:
+        window.show()
+        app.processEvents()
+        _human_click(app, window.viewport.state_card.connect_btn, hold_seconds=0.15)
+        _wait_until(
+            app, lambda: coordinator.current_view.connection_state == "Observing"
+        )
+        assert opened == ["Connect to Dory"]
+        assert created[-1]["authorize_connect"] is True
+        assert created[-1]["video"] is True
+        assert coordinator.current_view.session_mode == "observation"
+        assert not coordinator.current_view.controls_enabled
+    finally:
+        window.close()
+        coordinator.close()
+
+
+def test_gamepad_poll_mapping_and_hotplug_events():
+    pytest.importorskip("PySide6")
+    from types import SimpleNamespace
+
+    from open_dory.apps.pilot_qt.input_qt import GamepadBackend
+
+    axis_values = {
+        1: -16384,  # LEFTY up (negative in SDL -> +0.5 surge)
+        3: 16384,  # RIGHTY down (positive in SDL -> -0.5 heave)
+        0: 32767,  # LEFTX right (+1.0 yaw)
+        5: 16384,  # TRIGGERRIGHT (+0.5 pitch up)
+        4: 0,  # TRIGGERLEFT (0.0 pitch down)
+    }
+    button_values = {
+        6: 1,  # START
+        1: 0,  # B
+        8: 1,  # RIGHTSTICK
+        0: 1,  # A
+        3: 1,  # Y
+    }
+    events = []
+
+    class FakeDevice:
+        def __init__(self):
+            self._attached = True
+
+        def attached(self):
+            return self._attached
+
+        def get_axis(self, code):
+            return axis_values[code]
+
+        def get_button(self, code):
+            return button_values[code]
+
+        def quit(self):
+            pass
+
+    fake_pg = SimpleNamespace(
+        CONTROLLERDEVICEREMOVED=100,
+        CONTROLLERDEVICEREMAPPED=101,
+        CONTROLLER_AXIS_LEFTX=0,
+        CONTROLLER_AXIS_LEFTY=1,
+        CONTROLLER_AXIS_RIGHTY=3,
+        CONTROLLER_AXIS_TRIGGERLEFT=4,
+        CONTROLLER_AXIS_TRIGGERRIGHT=5,
+        CONTROLLER_BUTTON_A=0,
+        CONTROLLER_BUTTON_B=1,
+        CONTROLLER_BUTTON_Y=3,
+        CONTROLLER_BUTTON_START=6,
+        CONTROLLER_BUTTON_RIGHTSTICK=8,
+        event=SimpleNamespace(get=lambda: list(events)),
+        joystick=None,
+        display=None,
+        quit=lambda: None,
+    )
+
+    backend = GamepadBackend()
+    backend._pg = fake_pg
+    backend._initialized = True
+    dev = FakeDevice()
+    backend._device = dev
+
+    poll = backend.poll()
+    assert poll.attached and not poll.interrupted
+    assert poll.axes[0] == pytest.approx(0.5)
+    assert poll.axes[1] == pytest.approx(-0.5, abs=1e-3)
+    assert poll.axes[2] == pytest.approx(1.0)
+    assert poll.pitch_up == pytest.approx(0.5, abs=1e-3)
+    assert poll.pitch_down == 0.0
+    assert poll.start and not poll.disarm and poll.pitch_reset
+    assert poll.led_toggle and poll.profile_toggle
+
+    # Removal event marks poll interrupted.
+    events.append(SimpleNamespace(type=fake_pg.CONTROLLERDEVICEREMOVED))
+    removed = backend.poll()
+    assert removed.interrupted
+    events.clear()
+
+    # Detached controller marks attached=False and interrupted=True.
+    dev._attached = False
+    detached = backend.poll()
+    assert not detached.attached and detached.interrupted

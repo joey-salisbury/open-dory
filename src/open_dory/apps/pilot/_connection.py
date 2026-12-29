@@ -32,6 +32,7 @@ class PilotConnection:
         self.lock = threading.RLock()
         self.session_ready = False
         self.recovery = False
+        self.observation_only = False
         self.history: list[dict[str, Any]] = []
         self.result: dict[str, Any] = {}
         self.cleanup_errors: list[str] = []
@@ -49,23 +50,35 @@ class PilotConnection:
             and self.closer.is_alive()
         )
 
-    def start(self, *, recovery: bool = False) -> bool:
+    def start(self, *, recovery: bool = False, observation_only: bool = False) -> bool:
         """Explicit new attempt, never reuse a failed SDK instance or authority."""
+        if recovery and observation_only:
+            raise ValueError("cannot combine recovery and observation_only")
         with self.lock:
             if self.busy or self.blocked:
                 return False
             if self.args.transport == "udp" and not (
                 self.args.authorize_connect
-                and self.args.authorize_control
-                and (recovery or self.args.authorize_propulsion)
+                and (
+                    observation_only
+                    or (
+                        self.args.authorize_control
+                        and (recovery or self.args.authorize_propulsion)
+                    )
+                )
             ):
                 self.state = "Not connected"
-                self.error = "UDP needs explicit connect/control authorization; normal piloting also needs propulsion authorization."
+                self.error = (
+                    "UDP observation needs connect authorization; "
+                    "recovery needs connect and control authorization; "
+                    "normal piloting also needs propulsion authorization."
+                )
                 return False
             self.client = self.video = None
             self.stop = threading.Event()
             self.session_ready = False
             self.recovery = recovery
+            self.observation_only = observation_only
             self.result = {}
             self.binding = {}
             self.fault.clear()
@@ -151,6 +164,24 @@ class PilotConnection:
             self.state = "Initializing"
             video = self.prepare(client)
             self.video = video
+            if self.observation_only:
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    established = self.session_ready = True
+                    self.state = "Observing"
+                while not self.stop.wait(0.05):
+                    if self.fault.is_set():
+                        raise RuntimeError(self.fault_reason)
+                    if client.status.state == "FAILED":
+                        raise RuntimeError(client.status.last_error)
+                    age = client.status.heartbeat_age
+                    self.state = (
+                        "Observing"
+                        if age is not None and age <= 3.0
+                        else "Connection lost"
+                    )
+                return
             self.initialize(
                 client,
                 self.profile.runtime_control,

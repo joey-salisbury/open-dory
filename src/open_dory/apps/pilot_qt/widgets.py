@@ -1,0 +1,368 @@
+"""Header, control dock, footer, and expandable diagnostics drawer widgets."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from open_dory.apps.pilot_qt.controller import PilotViewState
+from open_dory.apps.pilot_qt.video_widget import (
+    _format_battery,
+    _set_property,
+    _set_text,
+    _status_text_and_tone,
+)
+
+
+class HeaderBar(QFrame):
+    """Top bar: title, mode badge, connection/arm status, battery, and settings."""
+
+    settings_requested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("HeaderBar")
+        self.setFixedHeight(52)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 0, 14, 0)
+        layout.setSpacing(12)
+
+        self.title = QLabel("OpenDory Pilot")
+        self.title.setObjectName("AppTitle")
+        layout.addWidget(self.title)
+
+        self.mode_badge = QLabel("OFFLINE")
+        self.mode_badge.setObjectName("ModeBadge")
+        layout.addWidget(self.mode_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        layout.addStretch(1)
+
+        self.status_pill = QLabel("○ Not connected")
+        self.status_pill.setObjectName("StatusPill")
+        layout.addWidget(self.status_pill, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+        self.battery_label = QLabel("Battery*: —")
+        self.battery_label.setObjectName("MutedLabel")
+        self.battery_label.setToolTip(
+            "Vehicle-reported raw battery value (physically unvalidated)."
+        )
+        layout.addWidget(self.battery_label)
+
+        self.settings_btn = QPushButton("Settings")
+        self.settings_btn.setObjectName("GhostButton")
+        self.settings_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.settings_btn.clicked.connect(self.settings_requested.emit)
+        layout.addWidget(self.settings_btn)
+
+    def update_state(self, view: PilotViewState) -> None:
+        if view.session_mode == "simulation":
+            badge_text, badge_mode = "SIMULATION · SYNTHETIC", "simulation"
+        elif view.session_mode == "manual":
+            badge_text, badge_mode = "UDP · HARDWARE", "hardware"
+        elif view.session_mode == "observation":
+            badge_text, badge_mode = "OBSERVE ONLY", "observation"
+        elif view.session_mode == "recovery":
+            badge_text, badge_mode = "RECOVERY · DISARM ONLY", "recovery"
+        else:
+            badge_text, badge_mode = "OFFLINE", "offline"
+        _set_text(self.mode_badge, badge_text)
+        _set_property(self.mode_badge, "mode", badge_mode)
+
+        text, tone = _status_text_and_tone(view)
+        _set_text(self.status_pill, text)
+        _set_property(self.status_pill, "tone", tone)
+
+        _set_text(self.battery_label, f"Battery*: {_format_battery(view)}")
+
+
+class ControlDock(QFrame):
+    """Compact piloting controls beneath the viewport: mode, lights, pitch, arm/disarm."""
+
+    mode_selected = Signal(str)
+    lights_toggled = Signal()
+    arm_requested = Signal()
+    disarm_requested = Signal()
+    pitch_reset_requested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("ControlDock")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 10, 16, 10)
+        outer.setSpacing(6)
+
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        outer.addLayout(row)
+
+        # Fine Control / Cruise segmented selector
+        mode_wrap = QHBoxLayout()
+        mode_wrap.setSpacing(8)
+        mode_label = QLabel("Mode")
+        mode_label.setObjectName("MutedLabel")
+        mode_wrap.addWidget(mode_label)
+
+        seg = QFrame()
+        seg.setObjectName("SegmentedControl")
+        seg_layout = QHBoxLayout(seg)
+        seg_layout.setContentsMargins(2, 2, 2, 2)
+        seg_layout.setSpacing(2)
+
+        self.fine_btn = QPushButton("Fine Control")
+        self.fine_btn.setObjectName("SegmentButton")
+        self.fine_btn.setCheckable(True)
+        self.fine_btn.setChecked(True)
+        self.fine_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.fine_btn.setToolTip("Lower movement bounds (Y / M toggles)")
+        self.fine_btn.clicked.connect(lambda: self.mode_selected.emit("fine"))
+        seg_layout.addWidget(self.fine_btn)
+
+        self.cruise_btn = QPushButton("Cruise")
+        self.cruise_btn.setObjectName("SegmentButton")
+        self.cruise_btn.setCheckable(True)
+        self.cruise_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.cruise_btn.setToolTip("Higher movement bounds (Y / M toggles)")
+        self.cruise_btn.clicked.connect(lambda: self.mode_selected.emit("cruise"))
+        seg_layout.addWidget(self.cruise_btn)
+
+        mode_wrap.addWidget(seg)
+        row.addLayout(mode_wrap)
+
+        # Lighting control
+        self.lights_btn = QPushButton("Lights: OFF")
+        self.lights_btn.setObjectName("LightButton")
+        self.lights_btn.setCheckable(True)
+        self.lights_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.lights_btn.setToolTip(
+            "Toggle commanded LED state (A / L). No physical acknowledgement."
+        )
+        self.lights_btn.clicked.connect(self.lights_toggled.emit)
+        row.addWidget(self.lights_btn)
+
+        # Commanded pitch indicator + explicit reset
+        self.pitch_reset_btn = QPushButton("Center Pitch Cmd (C)")
+        self.pitch_reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.pitch_reset_btn.setToolTip(
+            "Center retained pitch command (RS click / C). Not a measured angle."
+        )
+        self.pitch_reset_btn.clicked.connect(self.pitch_reset_requested.emit)
+        row.addWidget(self.pitch_reset_btn)
+
+        row.addStretch(1)
+
+        # Explicit Arm / Disarm
+        self.arm_btn = QPushButton("ARM (Start / Enter)")
+        self.arm_btn.setObjectName("ArmButton")
+        self.arm_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.arm_btn.setToolTip(
+            "Explicitly arm after centering controls (Start / Enter)."
+        )
+        self.arm_btn.clicked.connect(self.arm_requested.emit)
+        row.addWidget(self.arm_btn)
+
+        self.disarm_btn = QPushButton("DISARM (B / Esc)")
+        self.disarm_btn.setObjectName("DisarmButton")
+        self.disarm_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.disarm_btn.setToolTip("Request explicit disarm (B / Escape).")
+        self.disarm_btn.clicked.connect(self.disarm_requested.emit)
+        row.addWidget(self.disarm_btn)
+
+        # Actionable guidance line
+        self.guidance = QLabel("Start Simulation or Connect to Dory.")
+        self.guidance.setObjectName("MutedLabel")
+        self.guidance.setWordWrap(True)
+        outer.addWidget(self.guidance)
+
+    def update_state(self, view: PilotViewState) -> None:
+        self.fine_btn.setEnabled(view.can_switch_mode)
+        self.cruise_btn.setEnabled(view.can_switch_mode)
+        self.fine_btn.setChecked(view.mode == "fine")
+        self.cruise_btn.setChecked(view.mode in ("cruise", "high"))
+
+        if view.commanded_led is True:
+            self.lights_btn.setText("Lights: ON (cmd)")
+            self.lights_btn.setChecked(True)
+        elif view.commanded_led is False:
+            self.lights_btn.setText("Lights: OFF (cmd)")
+            self.lights_btn.setChecked(False)
+        else:
+            self.lights_btn.setText("Lights: —")
+            self.lights_btn.setChecked(False)
+        self.lights_btn.setEnabled(view.can_control_lights)
+
+        self.pitch_reset_btn.setEnabled(view.can_reset_pitch)
+        if view.commanded_pitch is not None:
+            self.pitch_reset_btn.setText(
+                f"Pitch Cmd {view.commanded_pitch:+.2f} · Reset"
+            )
+        else:
+            self.pitch_reset_btn.setText("Center Pitch Cmd")
+
+        self.arm_btn.setEnabled(view.can_arm)
+        self.disarm_btn.setEnabled(view.can_disarm)
+
+        parts = [view.status_message]
+        if view.mode_feedback:
+            parts.append(view.mode_feedback)
+        elif view.pending_mode:
+            parts.append(f"{view.pending_mode.title()} pending: center movement sticks")
+        if view.controller_warning:
+            parts.append(f"Controller: {view.controller_warning}")
+        if view.controls_enabled and not view.led_authorized:
+            parts.append("LED permission not granted")
+        self.guidance.setText("  |  ".join(p for p in parts if p))
+
+
+class FooterBar(QFrame):
+    """Bottom bar: controller status, mappings dialog, session buttons, diagnostics toggle."""
+
+    mappings_requested = Signal()
+    retry_requested = Signal()
+    cancel_requested = Signal()
+    recovery_requested = Signal()
+    diagnostics_toggled = Signal(bool)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("FooterBar")
+        self.setFixedHeight(42)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 0, 12, 0)
+        layout.setSpacing(8)
+
+        self.controller_label = QLabel("● Keyboard")
+        self.controller_label.setObjectName("MutedLabel")
+        layout.addWidget(self.controller_label)
+
+        self.mappings_btn = QPushButton("Mappings")
+        self.mappings_btn.setObjectName("GhostButton")
+        self.mappings_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mappings_btn.clicked.connect(self.mappings_requested.emit)
+        layout.addWidget(self.mappings_btn)
+
+        layout.addStretch(1)
+
+        self.retry_btn = QPushButton("Retry (F5)")
+        self.retry_btn.setObjectName("GhostButton")
+        self.retry_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.retry_btn.clicked.connect(self.retry_requested.emit)
+        layout.addWidget(self.retry_btn)
+
+        self.cancel_btn = QPushButton("Disconnect (F6)")
+        self.cancel_btn.setObjectName("GhostButton")
+        self.cancel_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.cancel_btn.clicked.connect(self.cancel_requested.emit)
+        layout.addWidget(self.cancel_btn)
+
+        self.recovery_btn = QPushButton("Recovery (F7)")
+        self.recovery_btn.setObjectName("RecoveryButton")
+        self.recovery_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.recovery_btn.setToolTip(
+            "Restricted connect + single disarm request (cannot arm or move)."
+        )
+        self.recovery_btn.clicked.connect(self.recovery_requested.emit)
+        layout.addWidget(self.recovery_btn)
+
+        self.diag_btn = QPushButton("Diagnostics ▸")
+        self.diag_btn.setObjectName("GhostButton")
+        self.diag_btn.setCheckable(True)
+        self.diag_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.diag_btn.toggled.connect(self._on_diag_toggled)
+        layout.addWidget(self.diag_btn)
+
+    def _on_diag_toggled(self, checked: bool) -> None:
+        self.diag_btn.setText("Diagnostics ▾" if checked else "Diagnostics ▸")
+        self.diagnostics_toggled.emit(checked)
+
+    def set_diagnostics_expanded(self, expanded: bool) -> None:
+        self.diag_btn.blockSignals(True)
+        self.diag_btn.setChecked(expanded)
+        self.diag_btn.setText("Diagnostics ▾" if expanded else "Diagnostics ▸")
+        self.diag_btn.blockSignals(False)
+
+    def update_state(self, view: PilotViewState) -> None:
+        if view.controller_connected:
+            self.controller_label.setText(f"● Input: {view.controller_name}")
+            self.controller_label.setStyleSheet("color: #98A6B5; font-size: 12px;")
+        else:
+            self.controller_label.setText(
+                f"▲ Input disconnected: {view.controller_name}"
+            )
+            self.controller_label.setStyleSheet("color: #FCD34D; font-size: 12px;")
+
+        self.retry_btn.setVisible(view.can_retry)
+        self.cancel_btn.setVisible(view.can_cancel)
+        self.cancel_btn.setText(
+            "Cancel (F6)"
+            if view.connection_state in ("Connecting", "Initializing")
+            else "Disconnect (F6)"
+        )
+        self.recovery_btn.setEnabled(view.can_recover)
+
+
+class DiagnosticsDrawer(QFrame):
+    """Expandable raw diagnostics panel (collapsed by default in everyday use)."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("DiagnosticsDrawer")
+        self.setMaximumHeight(175)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 8, 14, 10)
+        layout.setSpacing(4)
+
+        header = QLabel(
+            "DEVELOPER DIAGNOSTICS  (raw commands, freshness, bindings, and log path)"
+        )
+        header.setObjectName("SmallLabel")
+        layout.addWidget(header)
+
+        self.text = QPlainTextEdit()
+        self.text.setObjectName("DiagnosticsText")
+        self.text.setReadOnly(True)
+        self.text.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        layout.addWidget(self.text)
+
+    def update_state(self, view: PilotViewState) -> None:
+        if not self.isVisible():
+            return
+        bounds_txt = (
+            f"+/-{'/'.join(str(v) for v in view.bounds_rc)} RC"
+            if view.bounds_rc
+            else "inactive"
+        )
+        lines = [
+            f"state={view.connection_state}  session={view.session_mode}  "
+            f"phase={view.transition_phase}  observed_armed={view.observed_armed}  "
+            f"fresh={view.fresh}  revoked={view.revoked}  inhibited={view.movement_inhibited}",
+            f"mode={view.mode} (launch={view.launch_profile})  pending={view.pending_mode}  "
+            f"bounds={bounds_txt}  pitch_max=+/-{view.pitch_max_rc} RC  pitch_rate={view.pitch_rate:g}/s",
+            f"intent={view.intent}  last_rc={view.last_rc}  "
+            f"owner={view.owner} (gen={view.authority_generation})",
+            f"pitch_cmd={view.commanded_pitch} ch2/ch8={view.pitch_channels}  "
+            f"led_cmd={view.commanded_led} (auth={view.led_authorized})",
+            f"video frames={view.video_frames} dropped={view.video_dropped} "
+            f"decode_errors={view.video_decode_errors} "
+            f"age={'n/a' if view.video_age is None else f'{view.video_age:.2f}s'} "
+            f"error={view.video_error or 'none'}",
+            f"binding={view.binding or 'none'}",
+            f"shutdown={view.shutdown_outcome or 'n/a'}  recovery={view.recovery_outcome or 'n/a'}  "
+            f"log={view.log_file or 'console only'}",
+        ]
+        if view.cleanup_errors:
+            lines.append(f"cleanup_errors={list(view.cleanup_errors)}")
+        self.text.setPlainText("\n".join(lines))

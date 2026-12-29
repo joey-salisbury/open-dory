@@ -1,0 +1,1054 @@
+"""Session coordinator bridging PilotConnection/PilotLogic to the Qt UI."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import queue
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from typing import Any, Literal, Optional
+
+import numpy as np
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QImage
+
+from open_dory import DoryClient
+from open_dory.apps.pilot._connection import PilotConnection
+from open_dory.apps.pilot._diagnostics import log_health
+from open_dory.apps.pilot._logic import (
+    PROFILE_BOUNDS,
+    InputSample,
+    PilotLogic,
+    Profile,
+    condition,
+)
+from open_dory.apps.pilot._motor import initialize
+from open_dory.apps.pilot.app import build_parser
+from open_dory.apps.pilot_qt.input_qt import GamepadBackend, GamepadPoll, QtInputState
+from open_dory.apps.pilot_qt.settings import PilotPreferences, PreferencesStore
+from open_dory.exceptions import (
+    AuthorizationRequiredError,
+    ConnectionLostError,
+    SessionStateError,
+)
+from open_dory.motors import (
+    AxisConfig,
+    ControlConfig,
+    MovementIntent,
+    PitchUpdate,
+)
+
+ConnectionMode = Literal["simulation", "udp_manual", "udp_observe", "udp_recovery"]
+
+VIDEO_STALE_SECONDS = 3.0
+
+
+class QtVideoPreparation:
+    """Latest-only full-resolution BGR24 -> QImage worker (never writes control)."""
+
+    def __init__(self, client: DoryClient) -> None:
+        self.client = client
+        self.frames: queue.Queue[QImage] = queue.Queue(maxsize=1)
+        self.stop = threading.Event()
+        self.thread = threading.Thread(
+            target=self._run, name="pilot_qt.video", daemon=True
+        )
+        self.error: Optional[str] = None
+        self.last_frame_at: Optional[float] = None
+        self.max_prepare_seconds = 0.0
+        self.thread.start()
+
+    def _run(self) -> None:
+        try:
+            while not self.stop.is_set():
+                if not self.client.video.running:
+                    self.stop.wait(0.01)
+                    continue
+                frame = self.client.video.read(timeout=0.05)
+                if frame is None:
+                    continue
+                at = time.monotonic()
+                array = np.ascontiguousarray(frame.image)
+                if array.ndim != 3 or array.shape[2] != 3:
+                    continue
+                height, width, _ = array.shape
+                # Copy into Qt-owned memory so the worker never aliases a buffer.
+                image = QImage(
+                    array.data,
+                    width,
+                    height,
+                    int(array.strides[0]),
+                    QImage.Format.Format_BGR888,
+                ).copy()
+                self.last_frame_at = float(frame.timestamp)
+                self.max_prepare_seconds = max(
+                    self.max_prepare_seconds, time.monotonic() - at
+                )
+                try:
+                    self.frames.get_nowait()
+                except queue.Empty:
+                    pass
+                self.frames.put_nowait(image)
+        except Exception as exc:
+            if not self.stop.is_set():
+                self.error = str(exc)
+                logging.exception(
+                    "Qt video preparation stopped; control session is separate"
+                )
+
+    def latest(self) -> Optional[QImage]:
+        """Return only the most recent prepared QImage without blocking."""
+        try:
+            return self.frames.get_nowait()
+        except queue.Empty:
+            return None
+
+    def close(self) -> None:
+        """Stop and join the local conversion worker cleanly."""
+        self.stop.set()
+        self.thread.join(2)
+        if self.thread.is_alive():
+            raise RuntimeError("video preparation worker did not stop")
+
+
+@dataclass(frozen=True)
+class PilotViewState:
+    """Immutable UI projection of SDK/Pilot state; never invents sensor values."""
+
+    connection_state: str = "Not connected"
+    session_mode: str = "none"  # none | simulation | manual | observation | recovery
+    simulated: bool = False
+    status_message: str = "Choose Start Simulation or Connect to Dory."
+    error_detail: str = ""
+    can_connect: bool = True
+    can_retry: bool = False
+    can_cancel: bool = False
+    can_recover: bool = True
+    can_arm: bool = False
+    can_disarm: bool = False
+    can_control_lights: bool = False
+    can_switch_mode: bool = False
+    can_reset_pitch: bool = False
+    controls_enabled: bool = False
+    observed_armed: Optional[bool] = None
+    observed_age: Optional[float] = None
+    transition_phase: str = "DISCONNECTED"
+    fresh: bool = False
+    revoked: bool = False
+    movement_inhibited: bool = False
+    mode: str = "fine"
+    pending_mode: Optional[str] = None
+    mode_feedback: str = ""
+    bounds_rc: Optional[tuple[int, int, int]] = None
+    commanded_pitch: Optional[float] = None
+    pitch_channels: Optional[tuple[int, int]] = None
+    commanded_led: Optional[bool] = None
+    led_authorized: bool = False
+    battery_remaining: Optional[int] = None
+    battery_voltage_mv: Optional[int] = None
+    battery_age: Optional[float] = None
+    battery_fresh: bool = False
+    battery_invalid_fields: tuple[str, ...] = ()
+    pressure_abs: Optional[float] = None
+    pressure_age: Optional[float] = None
+    pressure_fresh: bool = False
+    attitude_raw: Optional[tuple[float, float, float]] = None
+    attitude_age: Optional[float] = None
+    attitude_fresh: bool = False
+    heading_raw: Optional[int] = None
+    video_age: Optional[float] = None
+    video_stale: bool = True
+    video_error: Optional[str] = None
+    video_frames: int = 0
+    video_dropped: int = 0
+    video_decode_errors: int = 0
+    controller_source: str = "keyboard"
+    controller_name: str = "Keyboard"
+    controller_connected: bool = True
+    controller_warning: str = ""
+    intent: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    last_rc: Optional[tuple[int, int, int]] = None
+    owner: Optional[str] = None
+    authority_generation: Optional[int] = None
+    binding: dict[str, Any] = field(default_factory=dict)
+    shutdown_outcome: str = ""
+    recovery_outcome: str = ""
+    log_file: str = ""
+    cleanup_blocked: bool = False
+    cleanup_errors: tuple[str, ...] = ()
+    pitch_max_rc: int = 100
+    pitch_rate: float = 0.4
+    launch_profile: str = "fine"
+    busy: bool = False
+    unconfirmed_disarm: bool = False
+
+
+def make_profile(
+    name: str,
+    *,
+    bounds: Optional[tuple[int, int, int]] = None,
+    gains: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    deadzones: tuple[float, float, float] = (0.15, 0.15, 0.15),
+    exponent: float = 1.0,
+    pitch_delta: int = 100,
+    pitch_rate: float = 0.4,
+    pitch_polarity: int = 1,
+    trigger_deadzone: float = 0.05,
+) -> Profile:
+    """Build a validated Pilot Profile matching existing CLI defaults."""
+    limits = bounds if bounds is not None else PROFILE_BOUNDS[name]
+    config = ControlConfig(
+        surge=AxisConfig(limits[0], limits[0]),
+        heave=AxisConfig(limits[1], limits[1]),
+        yaw=AxisConfig(limits[2], limits[2]),
+        pitch_delta=pitch_delta,
+        pitch_polarity=pitch_polarity,
+    )
+    return Profile(
+        control=config,
+        deadzones=deadzones,
+        gains=gains,
+        exponent=exponent,
+        pitch_rate=pitch_rate,
+        trigger_deadzone=trigger_deadzone,
+        name=name,
+    )
+
+
+def _namespace_for_mode(
+    mode: ConnectionMode,
+    bind_address: str,
+    *,
+    profile_name: str,
+    input_source: str,
+    controller_index: int,
+) -> argparse.Namespace:
+    """Map an explicit user selection onto the existing Pilot CLI/SDK flags."""
+    argv = [
+        "--transport",
+        "memory" if mode == "simulation" else "udp",
+        "--bind-address",
+        bind_address or "auto",
+        "--profile",
+        profile_name if profile_name in PROFILE_BOUNDS else "fine",
+        "--input",
+        input_source,
+        "--controller-index",
+        str(controller_index),
+    ]
+    if mode == "udp_manual":
+        argv.extend(
+            [
+                "--authorize-connect",
+                "--authorize-control",
+                "--authorize-propulsion",
+                "--authorize-led",
+            ]
+        )
+    elif mode == "udp_observe":
+        argv.append("--authorize-connect")
+    elif mode == "udp_recovery":
+        argv.extend(["--authorize-connect", "--authorize-control", "--recovery-only"])
+    return build_parser().parse_args(argv)
+
+
+class SessionCoordinator(QObject):
+    """Owns background PilotConnection, PilotLogic, input polling, and Qt signals."""
+
+    state_changed = Signal(object)  # PilotViewState
+    frame_ready = Signal(object)  # QImage
+
+    def __init__(
+        self,
+        *,
+        preferences: PreferencesStore,
+        cli_args: Optional[argparse.Namespace] = None,
+        profile: Optional[Profile] = None,
+        log_file: Optional[str] = None,
+        client_factory: Any = DoryClient,
+        initialize_fn: Any = initialize,
+        video_factory: Any = QtVideoPreparation,
+        parent: Optional[QObject] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._store = preferences
+        self.prefs: PilotPreferences = self._store.load()
+        self._cli_args = cli_args
+        self._log_file = log_file or ""
+        self._client_factory = client_factory
+        self._initialize_fn = initialize_fn
+        self._video_factory = video_factory
+
+        initial_profile_name = (
+            cli_args.profile if cli_args is not None else self.prefs.startup_profile
+        )
+        self.profile: Profile = (
+            profile if profile is not None else make_profile(initial_profile_name)
+        )
+
+        self.input_state = QtInputState()
+        self.gamepad = GamepadBackend()
+        self._input_source: str = (
+            cli_args.input if cli_args is not None else self.prefs.input_source
+        )
+        self._controller_index: int = (
+            cli_args.controller_index
+            if cli_args is not None
+            else self.prefs.controller_index
+        )
+        self._controller_warning: str = ""
+        self._last_bind_address: str = (
+            cli_args.bind_address
+            if cli_args is not None
+            else self.prefs.default_bind_address
+        )
+        self._last_mode: Optional[ConnectionMode] = None
+        self._active_mode: ConnectionMode = "simulation"
+        self._has_attempted = False
+        self._connection: Optional[PilotConnection] = None
+        self._logic: Optional[PilotLogic] = None
+        self._logic_client: Any = None
+        self._previous_actions = (False, False, False)
+        self._last_health = 0.0
+        self._closed = False
+        self._last_gamepad_poll: Optional[GamepadPoll] = None
+        self._last_view = PilotViewState(log_file=self._log_file)
+        self._started_at = time.monotonic()
+
+        if self._input_source == "gamepad":
+            self._open_gamepad(self._controller_index)
+
+        # Control loop timer (60 Hz target; SDK enforces freshness/expiry independently).
+        self._control_timer = QTimer(self)
+        self._control_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._control_timer.setInterval(16)
+        self._control_timer.timeout.connect(self._on_control_tick)
+
+        # UI snapshot refresh timer (15 Hz target).
+        self._ui_timer = QTimer(self)
+        self._ui_timer.setInterval(66)
+        self._ui_timer.timeout.connect(self._emit_view_state)
+
+        self._control_timer.start()
+        self._ui_timer.start()
+
+    @property
+    def input_source(self) -> str:
+        """Current active input source ('keyboard' or 'gamepad')."""
+        return self._input_source
+
+    @property
+    def controller_index(self) -> int:
+        """Selected SDL controller index."""
+        return self._controller_index
+
+    @property
+    def active_mode(self) -> Optional[ConnectionMode]:
+        """Last explicitly requested connection mode, if any."""
+        return self._last_mode
+
+    @property
+    def current_view(self) -> PilotViewState:
+        """Most recently published immutable view state."""
+        return self._last_view
+
+    @property
+    def logic(self) -> Optional[PilotLogic]:
+        """Active PilotLogic instance when connected for manual piloting."""
+        return self._logic
+
+    def _open_gamepad(self, index: int) -> bool:
+        try:
+            self.gamepad.open(index)
+            self._controller_warning = ""
+            return True
+        except Exception as exc:
+            self._controller_warning = str(exc)
+            return False
+
+    def list_controllers(self) -> list[dict[str, Any]]:
+        """Enumerate SDL-mapped gamepads without creating a display window."""
+        return self.gamepad.list_controllers()
+
+    def set_input_source(self, source: str, controller_index: int = 0) -> None:
+        """Switch input source explicitly; never silently fall back from gamepad."""
+        if source not in ("keyboard", "gamepad"):
+            raise ValueError("input source must be keyboard or gamepad")
+        if self._logic is not None:
+            self._logic.cancel("Input source changed: center controls to recover")
+        self.input_state.interrupt()
+        self._input_source = source
+        self._controller_index = max(0, int(controller_index))
+        if source == "gamepad":
+            self._open_gamepad(self._controller_index)
+        else:
+            self.gamepad.close_device()
+            self._controller_warning = ""
+        self._emit_view_state()
+
+    def update_preferences(self, prefs: PilotPreferences) -> None:
+        """Save ordinary UI preferences and apply non-destructive changes."""
+        self.prefs = prefs
+        self._store.save(prefs)
+        self._last_bind_address = prefs.default_bind_address
+        if (
+            prefs.input_source != self._input_source
+            or prefs.controller_index != self._controller_index
+        ):
+            self.set_input_source(prefs.input_source, prefs.controller_index)
+        else:
+            self._emit_view_state()
+
+    def reset_preferences(self) -> PilotPreferences:
+        """Reset ordinary UI preferences to defaults."""
+        defaults = self._store.reset()
+        self.update_preferences(defaults)
+        return defaults
+
+    def start_session(
+        self,
+        mode: ConnectionMode,
+        *,
+        bind_address: Optional[str] = None,
+        profile_name: Optional[str] = None,
+        profile_override: Optional[Profile] = None,
+    ) -> bool:
+        """Start one explicit session attempt in a background worker."""
+        if self._connection is not None and (
+            self._connection.busy or self._connection.blocked
+        ):
+            self._emit_view_state()
+            return False
+        effective_bind = (
+            bind_address
+            if bind_address is not None
+            else (self._last_bind_address or "auto")
+        )
+        effective_profile_name = (
+            profile_name
+            if profile_name is not None
+            else (
+                self.profile.name
+                if self.profile.name in PROFILE_BOUNDS
+                else self.prefs.startup_profile
+            )
+        )
+        if profile_override is not None:
+            self.profile = profile_override
+        elif self._cli_args is None or profile_name is not None:
+            self.profile = make_profile(effective_profile_name)
+
+        args = _namespace_for_mode(
+            mode,
+            effective_bind,
+            profile_name=(
+                self.profile.name if self.profile.name in PROFILE_BOUNDS else "fine"
+            ),
+            input_source=self._input_source,
+            controller_index=self._controller_index,
+        )
+        self._last_bind_address = effective_bind
+        self._last_mode = mode
+        self._active_mode = mode
+        self._has_attempted = True
+        self._logic = None
+        self._logic_client = None
+        self.input_state.interrupt()
+
+        connection = PilotConnection(
+            args,
+            self.profile,
+            self._client_factory,
+            self._initialize_fn,
+            self._video_factory,
+        )
+        self._connection = connection
+        started = connection.start(
+            recovery=(mode == "udp_recovery"),
+            observation_only=(mode == "udp_observe"),
+        )
+        self._emit_view_state()
+        return started
+
+    def start_from_cli(self) -> bool:
+        """Honor an explicit CLI transport/mode override at launch."""
+        args = self._cli_args
+        if args is None:
+            return False
+        if args.transport == "memory":
+            mode: ConnectionMode = "simulation"
+        elif args.recovery_only:
+            mode = "udp_recovery"
+        elif (
+            args.authorize_connect
+            and args.authorize_control
+            and args.authorize_propulsion
+        ):
+            mode = "udp_manual"
+        elif args.authorize_connect and not args.authorize_control:
+            mode = "udp_observe"
+        else:
+            # Explicit UDP without authorization flags stays disconnected.
+            self._last_bind_address = args.bind_address
+            self._emit_view_state()
+            return False
+        return self.start_session(
+            mode,
+            bind_address=args.bind_address,
+            profile_override=self.profile,
+        )
+
+    def retry(self) -> bool:
+        """Explicitly retry the last selected mode after previous teardown."""
+        if self._last_mode is None:
+            return False
+        if self._last_mode == "udp_recovery":
+            return self.start_session(
+                "udp_manual", bind_address=self._last_bind_address
+            )
+        return self.start_session(self._last_mode, bind_address=self._last_bind_address)
+
+    def cancel_or_disconnect(self) -> None:
+        """Cancel an in-flight attempt or disconnect (bounded disarm when healthy)."""
+        if self._connection is not None:
+            self._connection.cancel()
+        self._logic = None
+        self.input_state.interrupt()
+        self._emit_view_state()
+
+    def start_recovery(self) -> bool:
+        """Explicitly start a restricted disarm-only recovery session."""
+        if self._connection is not None and (
+            self._connection.busy or self._connection.blocked
+        ):
+            return False
+        return self.start_session("udp_recovery", bind_address=self._last_bind_address)
+
+    def request_arm(self) -> None:
+        """Explicit user-clicked arm request using existing neutral safeguards."""
+        logic = self._logic
+        if logic is None or self._connection is None:
+            return
+        state = logic.motors.status
+        if state.revoked or not state.fresh or state.transition.phase != "DISARMED":
+            return
+        sample = self._sample_now()
+        if not sample.focused or not sample.connected or sample.interrupted:
+            logic.reason = "Focus window and connect controller before arming"
+            self._emit_view_state()
+            return
+        neutral = self._is_neutral(sample)
+        if not neutral:
+            logic.reason = "Center sticks and release triggers before arming"
+            self._emit_view_state()
+            return
+        try:
+            if logic.token is None:
+                logic.token = logic.motors.acquire_authority("manual-pilot")
+            logic.number += 1
+            logic.motors.submit(
+                logic.token,
+                MovementIntent(
+                    logic.number,
+                    sample.at,
+                    sample.at + self.profile.control.lifetime,
+                    surge=0.0,
+                    yaw=0.0,
+                    heave=0.0,
+                ),
+            )
+            logic.intent = (0.0, 0.0, 0.0)
+            logic.motors.arm()
+            logic.recovery = True
+            logic.reason = "Arming: waiting for ACK and observed state"
+        except ConnectionLostError as exc:
+            self._connection.fail(str(exc))
+            self._logic = None
+        except SessionStateError as exc:
+            mstat = logic.motors.status
+            if not mstat.fresh or mstat.revoked:
+                self._connection.fail(str(exc))
+                self._logic = None
+            else:
+                logic.reason = str(exc)
+        self._emit_view_state()
+
+    def request_disarm(self) -> None:
+        """Explicit priority disarm request from the UI button."""
+        logic = self._logic
+        if logic is None or self._connection is None:
+            return
+        try:
+            logic.disarm()
+        except (ConnectionLostError, SessionStateError) as exc:
+            self._connection.fail(str(exc))
+            self._logic = None
+        self._emit_view_state()
+
+    def toggle_led(self) -> None:
+        """Toggle commanded lighting when authorized; no physical ack claimed."""
+        logic = self._logic
+        conn = self._connection
+        if logic is None or conn is None or conn.client is None:
+            return
+        try:
+            state = logic.motors.status
+            logic.motors.request_led(not state.commanded_led)
+        except AuthorizationRequiredError:
+            pass
+        except (ConnectionLostError, SessionStateError) as exc:
+            conn.fail(str(exc))
+            self._logic = None
+        self._emit_view_state()
+
+    def set_mode(self, target: str) -> None:
+        """Request Fine Control or Cruise using existing neutral-before-increase policy."""
+        logic = self._logic
+        if logic is None or target not in PROFILE_BOUNDS:
+            return
+        sample = self._sample_now()
+        movement_neutral = self._is_movement_neutral(sample)
+        logic._select_mode(target, neutral=movement_neutral)
+        self._emit_view_state()
+
+    def reset_pitch(self) -> None:
+        """Explicitly center commanded pitch (not a measured vehicle angle)."""
+        logic = self._logic
+        if logic is None or self._connection is None:
+            return
+        if logic.token is None:
+            logic.token = logic.motors.acquire_authority("manual-pilot")
+        now = time.monotonic()
+        logic.number += 1
+        try:
+            logic.motors.reset_pitch(
+                logic.token,
+                PitchUpdate(logic.number, now, now + self.profile.control.lifetime),
+            )
+            logic.reset_held = True
+        except (ConnectionLostError, SessionStateError) as exc:
+            self._connection.fail(str(exc))
+            self._logic = None
+        self._emit_view_state()
+
+    def _is_movement_neutral(self, sample: InputSample) -> bool:
+        try:
+            return not any(
+                condition(value, deadzone, self.profile.exponent)
+                for value, deadzone in zip(
+                    sample.axes, self.profile.deadzones, strict=True
+                )
+            )
+        except ValueError:
+            return False
+
+    def _is_neutral(self, sample: InputSample) -> bool:
+        if not self._is_movement_neutral(sample):
+            return False
+        try:
+            up = condition(sample.pitch_up, self.profile.trigger_deadzone)
+            down = condition(sample.pitch_down, self.profile.trigger_deadzone)
+            return up == down == 0
+        except ValueError:
+            return False
+
+    def _sample_now(self) -> InputSample:
+        poll = (
+            self.gamepad.poll()
+            if self._input_source == "gamepad" and self.gamepad.open_device
+            else None
+        )
+        self._last_gamepad_poll = poll
+        return self.input_state.build_sample(source=self._input_source, gamepad=poll)
+
+    def _on_control_tick(self) -> None:
+        if self._closed:
+            return
+        sample = self._sample_now()
+        now = time.monotonic()
+        conn = self._connection
+        if conn is None:
+            self._previous_actions = (
+                sample.retry_connection,
+                sample.cancel_connection,
+                sample.recover_disarm,
+            )
+            return
+
+        actions = (
+            sample.retry_connection,
+            sample.cancel_connection,
+            sample.recover_disarm,
+        )
+        if actions[1] and not self._previous_actions[1]:
+            self.cancel_or_disconnect()
+        elif sample.focused and not sample.interrupted:
+            if actions[2] and not self._previous_actions[2] and not conn.busy:
+                self.start_recovery()
+            elif actions[0] and not self._previous_actions[0] and not conn.busy:
+                self.retry()
+        self._previous_actions = actions
+
+        client, video = conn.client, conn.video
+        is_manual = not conn.observation_only and not conn.recovery
+        if (
+            is_manual
+            and conn.session_ready
+            and client is not None
+            and client.status.state == "CONNECTED"
+        ):
+            if self._logic_client is not client:
+                self._logic = PilotLogic(client.motors, self.profile)
+                self._logic_client = client
+            try:
+                if self._logic is not None:
+                    self._logic.step(sample, now)
+            except (ConnectionLostError, SessionStateError) as exc:
+                conn.fail(str(exc))
+                self._logic = None
+            except Exception:
+                if conn.session_ready and client.status.state == "CONNECTED":
+                    raise
+        else:
+            self._logic = None
+
+        if video is not None:
+            latest = video.latest()
+            if latest is not None:
+                self.frame_ready.emit(latest)
+
+        if client is not None and now - self._last_health >= 5.0:
+            log_health(client, video)
+            self._last_health = now
+
+    def _build_view_state(self) -> PilotViewState:
+        conn = self._connection
+        now = time.monotonic()
+        ctrl_connected = (
+            True
+            if self._input_source == "keyboard"
+            else bool(
+                self._last_gamepad_poll is not None and self._last_gamepad_poll.attached
+            )
+        )
+        ctrl_name = (
+            "Keyboard"
+            if self._input_source == "keyboard"
+            else str(self.gamepad.identity.get("name") or "Gamepad (disconnected)")
+        )
+
+        if conn is None:
+            return PilotViewState(
+                connection_state="Not connected",
+                session_mode="none",
+                status_message="Start Simulation (no hardware) or Connect to Dory.",
+                can_connect=True,
+                can_recover=True,
+                controller_source=self._input_source,
+                controller_name=ctrl_name,
+                controller_connected=ctrl_connected,
+                controller_warning=self._controller_warning,
+                log_file=self._log_file,
+                pitch_max_rc=self.profile.control.pitch_delta,
+                pitch_rate=self.profile.pitch_rate,
+                launch_profile=self.profile.name,
+            )
+
+        session_mode = (
+            "simulation"
+            if self._active_mode == "simulation"
+            else (
+                "observation"
+                if conn.observation_only
+                else ("recovery" if conn.recovery else "manual")
+            )
+        )
+        client = conn.client
+        video = conn.video
+        busy = conn.busy
+        blocked = conn.blocked
+        shutdown = conn.result.get("shutdown", {})
+        shutdown_outcome = str(shutdown.get("outcome") or "")
+        recovery_data = conn.result.get("recovery")
+        recovery_outcome = (
+            str(recovery_data.get("phase") or recovery_data.get("outcome") or "")
+            if isinstance(recovery_data, dict)
+            else ""
+        )
+        unconfirmed_disarm = shutdown_outcome in (
+            "unconfirmed",
+            "session_unavailable",
+        ) or recovery_outcome.upper() in ("UNCONFIRMED", "REJECTED", "TIMEOUT")
+
+        video_age = (
+            None
+            if video is None or video.last_frame_at is None
+            else max(0.0, now - video.last_frame_at)
+        )
+        video_stale = video_age is None or video_age > VIDEO_STALE_SECONDS
+        video_error = None if video is None else video.error
+        video_frames = 0
+        video_dropped = 0
+        video_decode_errors = 0
+        if client is not None:
+            vh = client.video.health
+            if vh is not None:
+                video_frames = int(vh.frames_decoded)
+                video_dropped = int(vh.frames_dropped)
+                video_decode_errors = int(vh.decode_errors)
+
+        battery_remaining: Optional[int] = None
+        battery_voltage_mv: Optional[int] = None
+        battery_age: Optional[float] = None
+        battery_fresh = False
+        battery_invalid: tuple[str, ...] = ()
+        pressure_abs: Optional[float] = None
+        pressure_age: Optional[float] = None
+        pressure_fresh = False
+        attitude_raw: Optional[tuple[float, float, float]] = None
+        attitude_age: Optional[float] = None
+        attitude_fresh = False
+        heading_raw: Optional[int] = None
+        led_authorized = False
+
+        if client is not None:
+            tel = client.telemetry
+            if tel.battery is not None:
+                battery_age = float(tel.battery.age)
+                battery_fresh = bool(tel.battery.fresh)
+                battery_invalid = tuple(tel.battery.invalid_fields)
+                val = tel.battery.value
+                if (
+                    "battery_remaining" not in battery_invalid
+                    and val.battery_remaining >= 0
+                ):
+                    battery_remaining = int(val.battery_remaining)
+                if val.voltages and val.voltages[0] not in (0, 65535):
+                    battery_voltage_mv = int(val.voltages[0])
+            if tel.pressure is not None:
+                pressure_abs = float(tel.pressure.value.press_abs)
+                pressure_age = float(tel.pressure.age)
+                pressure_fresh = bool(tel.pressure.fresh)
+            if tel.attitude is not None:
+                att = tel.attitude.value
+                attitude_raw = (float(att.roll), float(att.pitch), float(att.yaw))
+                attitude_age = float(tel.attitude.age)
+                attitude_fresh = bool(tel.attitude.fresh)
+            if tel.vfr_hud is not None:
+                heading_raw = int(tel.vfr_hud.value.heading)
+            caps = client.capabilities
+            if "led" in caps:
+                led_authorized = bool(caps["led"].authorized)
+
+        logic = self._logic
+        can_connect = not busy and not blocked
+        can_cancel = busy or conn.session_ready
+        can_retry = (
+            self._has_attempted and not busy and not blocked and not conn.session_ready
+        )
+        can_recover = not busy and not blocked
+
+        if logic is not None and client is not None and conn.session_ready:
+            mstat = logic.motors.status
+            bounds_rc = tuple(int(b[1]) for b in logic.bounds)
+            phase = str(mstat.transition.phase)
+            can_arm = (
+                phase == "DISARMED"
+                and mstat.fresh
+                and not mstat.revoked
+                and ctrl_connected
+            )
+            can_disarm = mstat.fresh and not mstat.revoked
+            return PilotViewState(
+                connection_state=conn.state,
+                session_mode=session_mode,
+                simulated=bool(mstat.simulated),
+                status_message=logic.reason,
+                error_detail=conn.error,
+                can_connect=False,
+                can_retry=False,
+                can_cancel=True,
+                can_recover=False,
+                can_arm=can_arm,
+                can_disarm=can_disarm,
+                can_control_lights=led_authorized and mstat.fresh and not mstat.revoked,
+                can_switch_mode=mstat.fresh and not mstat.revoked,
+                can_reset_pitch=mstat.fresh and not mstat.revoked,
+                controls_enabled=True,
+                observed_armed=mstat.observed_armed,
+                observed_age=float(mstat.observed_age),
+                transition_phase=phase,
+                fresh=bool(mstat.fresh),
+                revoked=bool(mstat.revoked),
+                movement_inhibited=bool(mstat.movement_inhibited),
+                mode=logic.mode,
+                pending_mode=logic.pending_mode,
+                mode_feedback=logic.profile_feedback,
+                bounds_rc=(bounds_rc[0], bounds_rc[1], bounds_rc[2]),
+                commanded_pitch=float(mstat.commanded_pitch),
+                pitch_channels=(
+                    int(mstat.pitch_channels[0]),
+                    int(mstat.pitch_channels[1]),
+                ),
+                commanded_led=bool(mstat.commanded_led),
+                led_authorized=led_authorized,
+                battery_remaining=battery_remaining,
+                battery_voltage_mv=battery_voltage_mv,
+                battery_age=battery_age,
+                battery_fresh=battery_fresh,
+                battery_invalid_fields=battery_invalid,
+                pressure_abs=pressure_abs,
+                pressure_age=pressure_age,
+                pressure_fresh=pressure_fresh,
+                attitude_raw=attitude_raw,
+                attitude_age=attitude_age,
+                attitude_fresh=attitude_fresh,
+                heading_raw=heading_raw,
+                video_age=video_age,
+                video_stale=video_stale,
+                video_error=video_error,
+                video_frames=video_frames,
+                video_dropped=video_dropped,
+                video_decode_errors=video_decode_errors,
+                controller_source=self._input_source,
+                controller_name=ctrl_name,
+                controller_connected=ctrl_connected,
+                controller_warning=self._controller_warning,
+                intent=tuple(round(v, 3) for v in logic.intent),  # type: ignore[arg-type]
+                last_rc=tuple(int(v) for v in mstat.last_transmitted_axes),  # type: ignore[arg-type]
+                owner=mstat.owner,
+                authority_generation=int(mstat.authority_generation),
+                binding=dict(conn.binding),
+                shutdown_outcome=shutdown_outcome,
+                recovery_outcome=recovery_outcome,
+                log_file=self._log_file,
+                cleanup_blocked=blocked,
+                cleanup_errors=tuple(conn.cleanup_errors),
+                pitch_max_rc=self.profile.control.pitch_delta,
+                pitch_rate=self.profile.pitch_rate,
+                launch_profile=self.profile.name,
+                busy=busy,
+                unconfirmed_disarm=unconfirmed_disarm,
+            )
+
+        status_msg = conn.error or (
+            "Observing live video and raw telemetry (read-only; controls disabled)."
+            if conn.observation_only and conn.session_ready
+            else (
+                "Connecting to vehicle..."
+                if conn.state == "Connecting"
+                else (
+                    "Initializing session..."
+                    if conn.state == "Initializing"
+                    else (
+                        "Running restricted disarm-only recovery..."
+                        if conn.recovery
+                        else "Vehicle state unknown; unavailable is not disarmed."
+                    )
+                )
+            )
+        )
+        if unconfirmed_disarm and "unconfirmed" not in status_msg.lower():
+            status_msg = (
+                "Disarm unconfirmed; physical vehicle state unknown. "
+                "Operator intervention required."
+            )
+        return PilotViewState(
+            connection_state=conn.state,
+            session_mode=session_mode,
+            simulated=bool(self._active_mode == "simulation" and conn.session_ready),
+            status_message=status_msg,
+            error_detail=conn.error,
+            can_connect=can_connect,
+            can_retry=can_retry,
+            can_cancel=can_cancel,
+            can_recover=can_recover,
+            controls_enabled=False,
+            transition_phase=conn.state.upper().replace(" ", "_"),
+            battery_remaining=battery_remaining,
+            battery_voltage_mv=battery_voltage_mv,
+            battery_age=battery_age,
+            battery_fresh=battery_fresh,
+            battery_invalid_fields=battery_invalid,
+            pressure_abs=pressure_abs,
+            pressure_age=pressure_age,
+            pressure_fresh=pressure_fresh,
+            attitude_raw=attitude_raw,
+            attitude_age=attitude_age,
+            attitude_fresh=attitude_fresh,
+            heading_raw=heading_raw,
+            video_age=video_age,
+            video_stale=video_stale,
+            video_error=video_error,
+            video_frames=video_frames,
+            video_dropped=video_dropped,
+            video_decode_errors=video_decode_errors,
+            controller_source=self._input_source,
+            controller_name=ctrl_name,
+            controller_connected=ctrl_connected,
+            controller_warning=self._controller_warning,
+            binding=dict(conn.binding),
+            shutdown_outcome=shutdown_outcome,
+            recovery_outcome=recovery_outcome,
+            log_file=self._log_file,
+            cleanup_blocked=blocked,
+            cleanup_errors=tuple(conn.cleanup_errors),
+            pitch_max_rc=self.profile.control.pitch_delta,
+            pitch_rate=self.profile.pitch_rate,
+            launch_profile=self.profile.name,
+            busy=busy,
+            unconfirmed_disarm=unconfirmed_disarm,
+        )
+
+    def _emit_view_state(self) -> None:
+        if self._closed:
+            return
+        view = self._build_view_state()
+        if view == self._last_view:
+            return
+        self._last_view = view
+        self.state_changed.emit(view)
+
+    def build_report(self, *, exit_code: int, reason: str) -> dict[str, Any]:
+        """Produce a diagnostic exit report matching legacy Pilot structure."""
+        report: dict[str, Any] = {
+            "simulated": self._active_mode == "simulation",
+            "mode": self._last_mode,
+            "profile": asdict(self.profile),
+            "runtime_control": asdict(self.profile.runtime_control),
+            "controller": (
+                dict(self.gamepad.identity)
+                if self._input_source == "gamepad" and self.gamepad.identity
+                else {"source": self._input_source}
+            ),
+            "log_file": self._log_file or None,
+            "exit_code": exit_code,
+            "termination_reason": reason,
+            "duration_seconds": round(time.monotonic() - self._started_at, 3),
+        }
+        conn = self._connection
+        if conn is not None:
+            report.update(conn.result)
+            report["connection_attempts"] = list(conn.history)
+            report["connection_state"] = conn.state
+            report["cleanup_errors"] = list(conn.cleanup_errors)
+            report["cleanup_complete"] = not conn.cleanup_errors
+        else:
+            report["connection_state"] = "Not connected"
+            report["cleanup_errors"] = []
+            report["cleanup_complete"] = True
+        return report
+
+    def close(self) -> None:
+        """Stop timers, close active session cleanly, and release SDL gamepad."""
+        if self._closed:
+            return
+        self._closed = True
+        self._control_timer.stop()
+        self._ui_timer.stop()
+        if self._connection is not None:
+            self._connection.close()
+        self._logic = None
+        self.gamepad.close()
