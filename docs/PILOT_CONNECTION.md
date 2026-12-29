@@ -1,111 +1,169 @@
-# Pilot connection lifecycle and restricted recovery
-
-**The recurrent connection-loss and recovery qualification remains open.
-Recovery interoperability is not physically validated.** This work
-does not establish the initiating cause of the recurrent communications failure.
-
-## Ordinary operation
+# Pilot connection, networking, and recovery
 
 `opendory-pilot` launches the PySide6 desktop Pilot (`open-dory[video,piloting,gui]`),
 with `opendory-pilot-qt` retained as a compatibility alias. The earlier SDL
 application remains available as `opendory-pilot-legacy` (`open-dory[video,piloting]`)
 for troubleshooting and regression testing.
 
-The desktop Pilot opens in a clean disconnected state and keeps its window open
-when a Dory is unavailable, initialization fails, or an established session is
-lost. Each connection attempt is explicitly initiated by the operator (or via
-explicit CLI override flags). There is no automatic retry or reconnection.
-Expected connection errors are shown with context; unexpected application errors
-still receive bounded shutdown and an error exit. SDK exceptions remain
-meaningful to other applications.
+> **Qualification status:** Recovery interoperability (`initialize_recovery()` and
+> **Recovery (F7)**) is **not physically validated**. HTTP control-grant exclusivity
+> and remote ownership release remain unestablished, and the initiating cause of
+> recurrent connection loss remains unresolved.
 
-**Known timing note:** `initialize_control()` currently includes 25 seconds of
-unconditional fixed waits (a 15 s settle wait and a 10 s GCS-heartbeat wait)
-within roughly 28 s total physical control initialization. These waits are
-preserved unchanged in this release and tracked as a separate future SDK
-optimization opportunity. Optional rich telemetry streaming does not replace
-current-session control-authority establishment.
+## Starting and authorizing a session
 
-- **Retry Connection / F5:** request one new normal session after old teardown.
-- **Cancel / Disconnect / F6:** cancel an attempt, or request bounded normal
-  disarm and disconnect a healthy session. Local cleanup is not physical stop.
-- **Recovery: connect + disarm / F7:** explicitly authorize a new restricted
-  connection and one disarm request. Not a normal-control reconnect.
+By default, `opendory-pilot` opens in a clean disconnected state and opens no
+sockets. It keeps the window open when a vehicle is unavailable, initialization
+fails, or an established session is lost. Every connection attempt must be
+explicitly initiated; there is no automatic retry or reconnection.
 
-Status distinguishes Not connected, Connecting, Initializing, Ready/disarmed,
-Armed, Connection lost, Recovery/disarm and Connection failed. Unavailable state
-is never displayed as confirmed disarmed. Retained video on a failed session is
-marked STALE and is not live. Video-only demux/read failure does not itself
-terminate a healthy control session; missing video must be treated as unavailable
-visual feedback, not proof of a communications root cause.
+Authorizations express operator intent, not network authentication. Connecting
+never arms the motors.
 
-All connection/initialization and cleanup work runs outside SDL input/rendering.
-An attempt must finish teardown before another session can be created. If local
-cleanup cannot be confirmed, restart Pilot rather than overlap sessions. Attempts
-retain existing native, readiness and HTTP budgets; no protocol timeout or
-keepalive changes are introduced. Closing the window cancels startup; healthy
-runtime exit attempts bounded disarm. Failed sessions cannot send new commands.
+### Graphical authorization (`opendory-pilot`)
 
-UDP still requires explicit operator intent (`--authorize-connect`,
-`--authorize-control`, and `--authorize-propulsion` for normal piloting). Without
-these flags the UDP window can remain open, but no connection is attempted.
-No automatic arm, replay or restoration of previous-session pitch/movement occurs.
+Click **Connect to Dory** to open the connection dialog, select one session mode,
+and click **Authorize & Connect**:
 
-## Interface selection
+| Mode | Capabilities |
+|---|---|
+| **Manual piloting** | Video, telemetry, movement, pitch, and lighting; starts disarmed |
+| **Observation only** | Live video and raw telemetry; all control actions disabled |
+| **Recovery / disarm only** | One bounded disarm request; no video, movement, pitch, or lighting |
 
-Pilot defaults to `--bind-address auto`. On each explicit attempt, a local UDP
-route lookup to 192.168.1.1 selects a local address without transmitting a probe
-datagram. An address outside the known Dory subnet is rejected rather than using
-an unrelated internet default route. This is route inference, not vehicle
-discovery or reachability confirmation. It works with either Wi-Fi adapter.
+Expand **Advanced** in the dialog to override the local bind address or toggle
+enhanced telemetry initialization for manual piloting. UDP authorizations, armed
+state, authority, movement, commanded pitch, lighting, and active recording
+state are never saved or restored between sessions.
 
-`--bind-address LOCAL_IPV4` takes precedence, including explicit `0.0.0.0` for
-legacy OS-selected wildcard behavior. An unavailable explicit address fails the
-attempt and can be retried after correcting network availability. Nothing changes
-Wi-Fi association, adapter settings, routes or Windows configuration.
+### CLI authorization (overrides and legacy Pilot)
 
-Diagnostics distinguish requested address, route-inferred selection and actual
-native/MAVLink socket bindings. HTTP records its actual local endpoint separately.
-**Video uses the existing SDP wildcard and is not restricted to that interface.**
+When launching with explicit `--transport udp`, supply the matching flags:
 
-## Disarm-only SDK capability
+- **Observation only:** `--authorize-connect`
+- **Recovery / disarm only:** `--authorize-connect --authorize-control --recovery-only`
+- **Manual piloting:** `--authorize-connect --authorize-control --authorize-propulsion`
+  (add `--authorize-led` to enable lighting commands)
 
-Use a new `DoryClient`, connect, call
-`initialize_recovery(authorize_disarm=True)`, then explicitly call
-`client.recovery.disarm(timeout=3.0)`. Initialization requires a valid native
-session, a fresh heartbeat from the expected endpoint/identity, supported state
-with either armed or disarmed flag, and the existing bounded HTTP grant. It does
-not run the ordinary version/warm-up sequence or create a motor runtime.
+Launching with `--transport udp` without sufficient authorization flags keeps
+the window disconnected without opening sockets. Passing `--transport memory`
+runs synthetic simulation data with no sockets and requires no hardware
+authorization. Run `opendory-pilot --help` for the full CLI reference.
 
-Recovery sends no normal RC stream and grants no movement authority. Normal arm,
-movement, pitch, lighting and read/configuration operations remain unavailable.
-Disarm is attempted once per session, with no automatic retries. Success requires
-an accepted command ACK and subsequent fresh observed disarmed heartbeat. ACK
-association remains protocol-limited; reported disarm is not a physical-stop
-measurement. Rejection, loss and timeout are unconfirmed outcomes.
+## Connection lifecycle and controls
 
-Close the recovery client and explicitly request a new normal session/readiness
-before piloting. Recovery never promotes itself to normal authority or arms.
-HTTP grant exclusivity, ownership release and recovery interoperability remain
-qualified unknowns. No force takeover, ownership renewal or calibration is added.
+Connection, initialization, telemetry configuration, and teardown run in a
+background worker outside the GUI/SDL event loop.
 
-## Incident assessment and revalidation
+| Action | Shortcut | Behavior |
+|---|---|---|
+| **Retry Connection** | `F5` | Start one new explicit session after prior teardown finishes; retrying after a recovery session starts a new normal manual session |
+| **Cancel / Disconnect** | `F6` | Cancel an in-flight attempt, or disconnect a healthy session (attempting bounded normal disarm when healthy) |
+| **Recovery: connect + disarm** | `F7` | Start a restricted disarm-only recovery session using the current bind address |
 
-December 28 records heartbeat failure, a managed Pilot exit and unconfirmed disarm.
-Three relaunches failed before HTTP acquisition; normal armed-state initialization
-is a separate structural recovery limitation, not the demonstrated cause of those
-three failures. WLAN events correlate with disruption but their earliest retrieved
-timestamp follows heartbeat failure. Do not infer video timeout as initiating
-cause or treat a later successful relaunch after OEM disarm as isolated proof of
-an armed-state dependency. Private evidence is preserved outside this repository.
+Key lifecycle states include `Not connected`, `Connecting`, `Initializing`,
+`Requesting telemetry`, `Observing`, `Ready/disarmed`, `Armed`, `Connection lost`,
+`Recovery/disarm`, and `Connection failed`.
 
-Offline tests precede separately authorized hardware work. Use practical normal
-operation with either functioning adapter, explicit readiness/arm, ordinary graded
-movement, normal disarm, independent physical observation and preserved logs.
-Do not deliberately induce armed communications loss or an armed recovery handoff
-without a separate scoped safety review. No TP-Link comparison is a prerequisite.
+- Unavailable or stale vehicle state is never displayed as confirmed disarmed.
+- If video stops updating for more than 3 seconds or a session fails, retained
+  imagery is flagged as `STALE VIDEO — NOT LIVE`. Video-only demux or read
+  errors do not themselves terminate a healthy control session.
+- Only one session attempt runs at a time. Wait for teardown to complete before
+  retrying. If local cleanup cannot be confirmed, restart Pilot rather than
+  overlapping sessions.
+- Each fresh session discards prior authority tokens, pending mode selections,
+  movement, commanded pitch, and lighting, and resets to the launch profile.
+  No automatic arming, replay, or restoration of previous-session commands occurs.
+- Closing the window cancels an in-flight startup or attempts a bounded disarm
+  on a healthy session. Failed sessions cannot send new commands.
 
-Related future work covers automatic local interface selection, transport
-bind-address overrides (including video SDP limitations), control timing and
-stall diagnostics, ownership lifecycle characterization, physical stop and
-input-loss measurement, and device discovery.
+### Initialization timing
+
+`initialize_control()` currently includes 25 seconds of unconditional fixed
+waits (a 15 s settle wait and a 10 s GCS-heartbeat wait) within roughly 28 s
+total physical control initialization on UDP. When enhanced telemetry
+initialization is enabled, `configure_telemetry(profile="rich", skip_if_active=True)`
+can add roughly 30 s if the seven core telemetry types are not already actively
+streaming. Optional telemetry configuration failures do not block piloting while
+the session remains connected and control-initialized.
+
+## Network configuration
+
+Pilot defaults to `--bind-address auto`. On each explicit attempt, it performs a
+local UDP route lookup toward `192.168.1.1:40000` without transmitting a probe
+datagram. Addresses outside `192.168.1.0/24` are rejected instead of falling back
+to an unrelated default route. Route inference is not vehicle discovery or proof
+that the Dory is reachable.
+
+- `--bind-address <local-ipv4>` overrides auto-selection. Multicast, loopback,
+  and link-local addresses are rejected.
+- `--bind-address 0.0.0.0` retains legacy OS-selected wildcard routing.
+- An unavailable explicit address fails the attempt; correct network availability
+  and retry manually. Nothing modifies Wi-Fi association, adapter settings, OS
+  routes, or firewall rules.
+
+`client.connection_details` and Pilot diagnostics separate the requested address,
+route-inferred selection, and actual native/MAVLink/HTTP bindings.
+
+**Video interface limitation:** Video SDP always specifies `c=IN IP4 0.0.0.0`
+regardless of `--bind-address` or `VideoStream(host=...)`. Do not rely on
+`--bind-address` to isolate video traffic; use an isolated network and firewall
+policy.
+
+## Troubleshooting
+
+If a connection attempt fails or drops:
+
+1. Confirm your computer is joined to the buoy Wi-Fi and has an IPv4 address on
+   `192.168.1.0/24` (or an appropriate explicit `--bind-address`).
+2. Close the official app and any competing control sessions or lingering Pilot
+   processes that may hold local ports or remote control state.
+3. Verify local firewall rules allow UDP only on the isolated Dory network.
+4. Check the diagnostic log path printed at startup (see [Support](SUPPORT.md)
+   for log locations and `--log-level DEBUG` / `--report PATH` options).
+5. Confirm actual vehicle state before starting a fresh session. Normal control
+   initialization expects a fresh disarmed heartbeat (`base_mode == 0`,
+   `custom_mode == 2`, `system_status == 4`).
+
+## Disarm-only recovery API (SDK)
+
+Applications can request a restricted disarm-only session using a new
+`DoryClient`:
+
+```python
+client.connect()
+client.initialize_recovery(authorize_disarm=True, readiness_timeout=5.0)
+status = client.recovery.disarm(timeout=3.0)
+```
+
+`initialize_recovery()` requires a valid native session, a fresh heartbeat from
+the expected endpoint/identity with supported state (`base_mode` `0` or `128`,
+`custom_mode == 2`, `system_status == 4`), and the existing bounded HTTP grant.
+It does not run the normal version/warm-up sequence or create a motor runtime.
+
+- Recovery sends no normal RC stream and grants no movement authority. Arm,
+  movement, pitch, lighting, and read/configuration calls raise
+  `SessionStateError`.
+- `client.recovery.disarm()` sends at most one disarm request per session with
+  no automatic retry. `CONFIRMED_DISARMED` requires an accepted `COMMAND_ACK`
+  (command `400`, result `0`) followed by a fresh disarmed heartbeat
+  (`base_mode == 0`).
+- Rejection, timeout, or connection loss leaves the outcome unconfirmed and the
+  physical state unknown.
+- Close the recovery client and start a new normal session before piloting.
+  Recovery never promotes itself to normal authority or arms the vehicle.
+
+## Limitations and safety qualifications
+
+- **Physical recovery is unvalidated:** Neither `Recovery (F7)` nor
+  `initialize_recovery()` has been physically validated on hardware.
+- **Disarm and cleanup are not physical stopping:** Protocol disarm ACKs,
+  `CONFIRMED_DISARMED`, centered commands, and local cleanup do not prove zero
+  thrust or physical cessation.
+- **Ownership is unestablished:** HTTP grant exclusivity, remote ownership
+  release, and competing-controller behavior remain unresolved. No force
+  takeover, ownership renewal, or calibration is implemented.
+- **Connection loss:** The initiating cause of recurrent connection loss remains
+  unresolved. Do not deliberately interrupt armed communications or attempt an
+  armed recovery handoff outside a separately reviewed safety procedure.
