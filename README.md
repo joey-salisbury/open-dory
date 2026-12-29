@@ -54,8 +54,8 @@ Run only when you intend to authorize connection, control initialization and pro
 opendory-pilot --transport udp --input gamepad --authorize-connect --authorize-control --authorize-propulsion --authorize-led
 ```
 
-Permissions express operator intent,
-not authentication. Launch initializes control but does not itself arm the motors.
+Permissions express operator intent, not authentication.
+Launch initializes control but does not itself arm the motors.
 UDP failure never falls back to simulation; there is no automatic reconnect.
 Connection failures remain visible in the open window. Use **Retry Connection
 (F5)** after checking power/Wi-Fi, **Cancel (F6)**, or the restricted
@@ -115,6 +115,12 @@ opendory-pilot --transport memory --input gamepad --monitor-input --monitor-seco
 ```
 
 ## Source installation and other examples
+
+See [Pilot profiles and pitch adjustment](docs/PILOT_CONTROLS.md) for movement
+bounds, pitch sensitivity versus range, offline rehearsal and proposed supervised
+comparisons. Fine Control is the proposed startup default; Y / M switches to
+Cruise. These await physical acceptance; Acceptance remains an explicit commissioning
+profile, not the default or a hidden Cruise limiter.
 
 To run this checkout's pilot or contribute, activate a virtual environment, then:
 

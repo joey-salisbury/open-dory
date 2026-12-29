@@ -86,7 +86,7 @@ def main() -> int:
                 "--duration",
                 "1",
                 "--profile",
-                "precision",
+                "fine",
                 "--report",
                 str(report),
             ]
@@ -96,7 +96,10 @@ def main() -> int:
         data = json.loads(report.read_text())
         assert data["simulated"] and data["cleanup_complete"]
         assert data["controller"]["source"] == "keyboard"
-        assert data["profile"]["name"] == "precision"
+        assert data["profile"]["name"] == "fine"
+        assert data["selected_mode"] == "fine" and data["pending_mode"] is None
+        assert data["runtime_control"]["surge"]["positive"] == 400
+        assert data["profile"]["control"]["surge"]["positive"] == 120
         assert data["input_cycles"] > 1
         assert data["motor_before_close"]["transition"]["phase"] == "DISARMED"
         monitor = run(

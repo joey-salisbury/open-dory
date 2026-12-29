@@ -153,7 +153,7 @@ class PilotConnection:
             self.video = video
             self.initialize(
                 client,
-                self.profile.control,
+                self.profile.runtime_control,
                 authorize_led=self.args.authorize_led
                 or self.args.transport == "memory",
             )

@@ -27,7 +27,7 @@ class PilotWindow:
         pygame.font.init()
         pygame.joystick.init()
         controller.init()
-        self.screen = pygame.display.set_mode((1100, 860))
+        self.screen = pygame.display.set_mode((1100, 1040))
         pygame.display.set_caption("OpenDory — MEMORY unless explicitly authorized UDP")
         self.font = pygame.font.Font(None, 24)
         self.heading = pygame.font.Font(None, 30)
@@ -88,6 +88,8 @@ class PilotWindow:
         recover = bool(keys[pg.K_F7]) or any(
             pg.Rect(438, 8, 310, 36).collidepoint(pos) for pos in clicks
         )
+
+        profile_toggle = bool(keys[pg.K_m])
         try:
             if self.source == "gamepad":
                 attached = bool(self.device.attached())
@@ -106,6 +108,7 @@ class PilotWindow:
                 disarm |= bool(self.device.get_button(pg.CONTROLLER_BUTTON_B))
                 reset = bool(self.device.get_button(pg.CONTROLLER_BUTTON_RIGHTSTICK))
                 led = bool(self.device.get_button(pg.CONTROLLER_BUTTON_A))
+                profile_toggle |= bool(self.device.get_button(pg.CONTROLLER_BUTTON_Y))
                 pitch_up = max(0.0, axis(pg.CONTROLLER_AXIS_TRIGGERRIGHT))
                 pitch_down = max(0.0, axis(pg.CONTROLLER_AXIS_TRIGGERLEFT))
             elif self.source == "keyboard":
@@ -146,6 +149,7 @@ class PilotWindow:
             retry_connection=retry,
             cancel_connection=cancel,
             recover_disarm=recover,
+            profile_toggle=profile_toggle,
         )
 
     def draw(self, frame: Any, lines: list[str]) -> None:

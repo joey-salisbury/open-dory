@@ -1,5 +1,60 @@
 # Compatibility, validation and limitations
 
+## December 28 operator acceptance of the combined candidate
+
+The operator reports successful **normal hardware acceptance** of integrated
+candidate `4ec976f1a63eec985dea9bd99f5b635af6eb4e04` on
+`integration/pilot-combined-acceptance`, followed by merging reliability PR
+[#55](https://github.com/joey-salisbury/open-dory/pull/55). This is positive
+operator-reported acceptance of the combined implementation, not a new hardware
+run or independent reproduction by the updating agent. No new session logs,
+firmware, duration, exact settings or per-step observations were supplied with
+this report; do not infer that every proposed checklist item or pitch comparison
+was exercised.
+
+PR [#53](https://github.com/joey-salisbury/open-dory/pull/53) reuses that candidate
+and its existing conflict resolutions. The post-#55 remote `main` (`a3ee69e`) has
+the exact tree of candidate parent `5e33033`; the ancestry-only integration merge
+retains the entire accepted candidate tree unchanged. Subsequent acceptance-record
+edits are documentation only. The operator's README remains byte-for-byte equal
+to the accepted candidate, with operator commit `33866e3` retained in ancestry.
+
+Post-update Windows CPython 3.14.11 checks: **160 targeted Pilot/lifecycle/profile/
+recovery tests passed**, followed by **545 full offline tests passed** with eight
+existing PyAV deprecation warnings. Both runs blocked Python sockets before
+collection. Black (91 files), Ruff, configured MyPy (50 source files), five
+synthetic fixtures and `git diff --check` pass. The installed Pilot import resolves
+to the canonical checkout. Implementation, tests, tools, examples, packaging
+configuration and README are unchanged from the accepted candidate; only this
+record and the combined-acceptance document differ. Hosted CI must independently
+validate the pushed revision; these local results are not a hosted-CI claim.
+
+Normal-operation acceptance does **not** establish the initiating connection-loss
+cause, physical recovery interoperability, ownership exclusivity/release,
+physical stopping under communications loss, calibrated movement envelopes,
+pitch polarity/range/reset, armed lighting, or unreported settings/platforms.
+Issue [#54](https://github.com/joey-salisbury/open-dory/issues/54) and the operating
+limitations below remain qualified; this record does not close that issue or
+authorize induced failures, armed recovery handoffs, calibration, additional
+hardware experiments, release or merge. Earlier offline-only records below
+describe their original validation stages, not the later operator report.
+
+## December 28 combined integration candidate (offline only)
+
+- Canonical Windows checkout, CPython 3.14.11: **545 passed**, eight existing
+  PyAV deprecation warnings, with sockets blocked before test collection.
+- Black (91 files), Ruff and configured MyPy (50 source files) pass; five
+  synthetic fixtures verified. A 30-second armed memory rehearsal passes with
+  retained pitch/light, confirmed protocol disarm and complete local cleanup.
+- Wheel/sdist build and strict Twine metadata checks pass. Fresh isolated core
+  and video/piloting wheel installations resolve dependencies normally and pass
+  outside-checkout smoke/examples and both Pilot launchers with sockets blocked.
+- Five additional combined tests cover profile/runtime-ceiling propagation,
+  fresh Fine/Cruise sessions, pending selection, cancellation/loss, explicit retry,
+  and startup cancellation followed by restricted recovery and normal readiness.
+- No hardware acceptance, physical recovery interoperability or connection-loss
+  root-cause claim. See [combined acceptance procedure](PILOT_COMBINED_ACCEPTANCE.md).
+
 ## December 28 connection lifecycle implementation (offline only)
 
 - Windows CPython 3.14.11: **482 passed**, 8 existing PyAV deprecation warnings,
@@ -17,6 +72,23 @@
 - **No physical validation or release approval.** Recovery interoperability,
   ownership semantics, physical stopping and initiating incident cause remain
   qualified. See [lifecycle/revalidation guidance](PILOT_CONNECTION.md) and #54.
+
+## December 28 in-session profiles (offline only)
+
+- Windows CPython 3.14.11: **512 passed**, 8 existing PyAV deprecation warnings,
+  through the pre-collection socket-blocked offline runner.
+- Black, Ruff and configured MyPy pass (47 source files).
+- Wheel/sdist, exact archive payload and local documentation links verified;
+  installed console/source launchers pass outside checkout with sockets blocked.
+  Source/wheel/installed SDK bytes match. Validation shares existing dependencies,
+  not a clean dependency-resolution installation.
+- Added Fine/Cruise neutral/pending/decrease/held-button/disarmed switching,
+  retained pitch/light/token, original timestamp/expiry and commissioning-ceiling
+  checks. Existing shaping, command bounds and revocation tests remain passing.
+- **No physical profile or pitch acceptance.** Fine Control startup is a proposal;
+  pitch delta 100/rate 0.8 and delta 200/rate 0.4 remain separate configurable
+  assessments, not physically validated defaults. See [controls](PILOT_CONTROLS.md).
+- Critical connection/recovery release blocker #54 is separate from this feature.
 
 ## Compatibility
 
@@ -74,6 +146,15 @@ operating envelope and compatibility claims below.
   still uses the selected address. Do not treat that option as video isolation.
 
 ## Automated software checks
+
+The offline Pilot profile refinement passed **497 public tests** on Windows
+CPython 3.14.11 using the socket-blocked launcher, with eight existing PyAV
+deprecation warnings. Black, Ruff and MyPy passed. New coverage exercises named
+profile propagation into memory runtime, movement/pitch/light composition, shaping,
+pitch rate versus range, saturation, release/reset and retained safeguards. Normal
+and High, the proposed faster pitch setting and wider pitch range have **not**
+received physical acceptance. The Pilot default remains Acceptance. See
+[settings and proposed supervised comparison](PILOT_CONTROLS.md).
 
 The pilot shutdown/diagnostics update passed **451 public tests** on Windows
 CPython 3.14.11 (PyAV 19.1.0), including **107 focused tests** for pilot failures,

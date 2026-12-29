@@ -27,9 +27,9 @@ def no_sockets(monkeypatch):
 class Motors:
     """Use actual continuous policy with a deterministic clock for application input."""
 
-    def __init__(self):
+    def __init__(self, config=None):
         self.at = 100.0
-        self.runtime = ContinuousRuntime(ControlConfig(), authorize=True)
+        self.runtime = ContinuousRuntime(config or ControlConfig(), authorize=True)
         self.runtime.clock = lambda: self.at
         self.runtime.observed_at = self.at
         self.led_calls = 0
@@ -71,9 +71,10 @@ def step(logic, **kwargs):
     logic.step(sample, sample.at)
 
 
-def armed():
-    m = Motors()
-    logic = PilotLogic(m, Profile())
+def armed(profile=None):
+    profile = profile or Profile()
+    m = Motors(profile.runtime_control)
+    logic = PilotLogic(m, profile)
     step(logic)
     step(logic, start=True)
     assert m.status.transition.phase == "ARMING"
@@ -396,6 +397,7 @@ def test_controller_axes_triggers_a_reset_and_focus_boundary():
     pg.event.get.return_value = []
     pg.key.get_pressed.return_value = {
         pg.K_ESCAPE: False,
+        pg.K_m: False,
         pg.K_F5: False,
         pg.K_F6: False,
         pg.K_F7: False,
@@ -415,11 +417,13 @@ def test_controller_axes_triggers_a_reset_and_focus_boundary():
         pg.CONTROLLER_BUTTON_A,
         pg.CONTROLLER_BUTTON_RIGHTSTICK,
         pg.CONTROLLER_BUTTON_START,
+        pg.CONTROLLER_BUTTON_Y,
     )
     sample = window.poll()
     assert sample.axes == pytest.approx((1, -1, 16384 / 32767))
     assert sample.pitch_up == 1 and sample.pitch_down == 0
     assert sample.start and sample.led_toggle and sample.pitch_reset
+    assert sample.profile_toggle
     window.device.attached.return_value = False
     assert not window.poll().connected
 
@@ -530,9 +534,10 @@ def test_keyboard_pitch_light_reset_no_deadman():
         "K_F5",
         "K_F6",
         "K_F7",
+        "K_m",
     )
     keys = {getattr(pg, name): False for name in names}
-    for name in ("K_w", "K_r", "K_d", "K_e", "K_c", "K_l"):
+    for name in ("K_w", "K_r", "K_d", "K_e", "K_c", "K_l", "K_m"):
         keys[getattr(pg, name)] = True
     pg.key.get_pressed.return_value = keys
     window = PilotWindow.__new__(PilotWindow)
@@ -540,6 +545,7 @@ def test_keyboard_pitch_light_reset_no_deadman():
     sample = window.poll()
     assert sample.axes == (1, 1, 1)
     assert sample.pitch_up == 1 and sample.pitch_reset and sample.led_toggle
+    assert sample.profile_toggle
 
 
 def test_startup_failure_local_cleanup(monkeypatch):
