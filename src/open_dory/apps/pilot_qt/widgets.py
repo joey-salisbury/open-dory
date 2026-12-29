@@ -204,9 +204,8 @@ class ControlDock(QFrame):
 
         self.pitch_reset_btn.setEnabled(view.can_reset_pitch)
         if view.commanded_pitch is not None:
-            self.pitch_reset_btn.setText(
-                f"Pitch Cmd {view.commanded_pitch:+.2f} · Reset"
-            )
+            pct = round(view.commanded_pitch * 100)
+            self.pitch_reset_btn.setText(f"Pitch Cmd {pct:+d}% · Reset")
         else:
             self.pitch_reset_btn.setText("Center Pitch Cmd")
 
@@ -349,6 +348,9 @@ class DiagnosticsDrawer(QFrame):
             f"state={view.connection_state}  session={view.session_mode}  "
             f"phase={view.transition_phase}  observed_armed={view.observed_armed}  "
             f"fresh={view.fresh}  revoked={view.revoked}  inhibited={view.movement_inhibited}",
+            f"messages received={view.messages_received} dropped={view.messages_dropped} "
+            f"parse_errors={view.parse_errors}  "
+            f"battery_source={view.battery_source} invalid={list(view.battery_invalid_fields)}",
             f"mode={view.mode} (launch={view.launch_profile})  pending={view.pending_mode}  "
             f"bounds={bounds_txt}  pitch_max=+/-{view.pitch_max_rc} RC  pitch_rate={view.pitch_rate:g}/s",
             f"intent={view.intent}  last_rc={view.last_rc}  "

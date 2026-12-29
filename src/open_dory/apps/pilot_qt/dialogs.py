@@ -47,12 +47,12 @@ _MAPPINGS = (
 )
 
 _PROFILE_CHOICES = (
-    ("fine", "Fine Control (120 / 120 / 60 RC — proposed default)"),
-    ("cruise", "Cruise (400 / 400 / 200 RC — awaiting validation)"),
-    ("acceptance", "Acceptance (60 / 60 / 40 RC — commissioning)"),
-    ("precision", "Precision (30 / 30 / 20 RC)"),
-    ("normal", "Normal (200 / 200 / 100 RC)"),
-    ("high", "High (400 / 400 / 200 RC)"),
+    ("fine", "Fine Control (default)"),
+    ("cruise", "Cruise (higher speed)"),
+    ("acceptance", "Acceptance (commissioning)"),
+    ("precision", "Precision"),
+    ("normal", "Normal"),
+    ("high", "High"),
 )
 
 
@@ -75,49 +75,40 @@ class ConnectDialog(QDialog):
         layout.setSpacing(12)
 
         intro = QLabel(
-            "Join the Dory Wi-Fi network, close the official app, and maintain direct "
-            "supervision. Connecting never arms the motors automatically."
+            "Connect to Dory Wi-Fi and keep the vehicle supervised. "
+            "Connecting never arms motors automatically."
         )
         intro.setObjectName("MutedLabel")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
-        group = QGroupBox("Session authorization")
+        group = QGroupBox("Session mode")
         group_layout = QVBoxLayout(group)
-        group_layout.setSpacing(8)
+        group_layout.setSpacing(6)
 
         self._mode_group = QButtonGroup(self)
 
-        self.manual_radio = QRadioButton("Manual piloting (includes lighting)")
+        self.manual_radio = QRadioButton("Manual piloting")
         self.manual_radio.setChecked(True)
         self._mode_group.addButton(self.manual_radio)
-        manual_desc = QLabel(
-            "Authorizes UDP connect, control initialization, propulsion, and LED "
-            "commands. Launch still starts disarmed."
-        )
+        manual_desc = QLabel("Video, movement, pitch, and lights. Starts disarmed.")
         manual_desc.setObjectName("SmallLabel")
         manual_desc.setWordWrap(True)
-        manual_desc.setContentsMargins(24, 0, 0, 4)
+        manual_desc.setContentsMargins(25, 0, 0, 6)
 
-        self.observe_radio = QRadioButton("Observation only (read-only)")
+        self.observe_radio = QRadioButton("Observation only")
         self._mode_group.addButton(self.observe_radio)
-        observe_desc = QLabel(
-            "Live video and raw telemetry only. No control initialization, propulsion, "
-            "or lighting authority."
-        )
+        observe_desc = QLabel("Live video and telemetry. Controls disabled.")
         observe_desc.setObjectName("SmallLabel")
         observe_desc.setWordWrap(True)
-        observe_desc.setContentsMargins(24, 0, 0, 4)
+        observe_desc.setContentsMargins(25, 0, 0, 6)
 
-        self.recovery_radio = QRadioButton("Restricted recovery / disarm only")
+        self.recovery_radio = QRadioButton("Recovery / disarm only")
         self._mode_group.addButton(self.recovery_radio)
-        recovery_desc = QLabel(
-            "Connects and issues one bounded disarm request. Cannot arm, move, adjust "
-            "pitch, or toggle lighting. Physical stopping is not confirmed by protocol ACK."
-        )
+        recovery_desc = QLabel("One disarm request. Cannot arm or move.")
         recovery_desc.setObjectName("SmallLabel")
         recovery_desc.setWordWrap(True)
-        recovery_desc.setContentsMargins(24, 0, 0, 0)
+        recovery_desc.setContentsMargins(25, 0, 0, 2)
 
         for widget in (
             self.manual_radio,
@@ -131,14 +122,6 @@ class ConnectDialog(QDialog):
         layout.addWidget(group)
 
         form = QFormLayout()
-        self.bind_edit = QLineEdit(bind_address or "auto")
-        self.bind_edit.setPlaceholderText("auto (or local IPv4, e.g. 192.168.1.10)")
-        self.bind_edit.setToolTip(
-            "auto selects the local route to 192.168.1.1 per attempt. "
-            "Video SDP still binds 0.0.0.0."
-        )
-        form.addRow("Local bind address:", self.bind_edit)
-
         self.profile_combo = QComboBox()
         for key, label in _PROFILE_CHOICES:
             self.profile_combo.addItem(label, key)
@@ -150,13 +133,33 @@ class ConnectDialog(QDialog):
 
         self.manual_radio.toggled.connect(self.profile_combo.setEnabled)
 
+        # Collapsible Advanced section (manual bind address override)
+        self.advanced_toggle = QPushButton("Advanced ▸")
+        self.advanced_toggle.setObjectName("GhostButton")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setChecked(False)
+        self.advanced_toggle.toggled.connect(self._toggle_advanced)
+        layout.addWidget(self.advanced_toggle, alignment=Qt.AlignmentFlag.AlignLeft)
+
+        self.advanced_panel = QWidget()
+        adv_layout = QFormLayout(self.advanced_panel)
+        adv_layout.setContentsMargins(8, 2, 0, 4)
+        self.bind_edit = QLineEdit(bind_address or "auto")
+        self.bind_edit.setPlaceholderText("auto (or local IPv4, e.g. 192.168.1.10)")
+        self.bind_edit.setToolTip(
+            "auto selects the local route to 192.168.1.1 per attempt. "
+            "Video SDP still binds 0.0.0.0."
+        )
+        adv_layout.addRow("Local bind address:", self.bind_edit)
         note = QLabel(
-            "Video interface selection is not restricted by bind address (SDP uses "
-            "0.0.0.0). Use isolated networking and local firewall rules."
+            "Bind address does not restrict video (SDP uses 0.0.0.0). "
+            "Use an isolated network."
         )
         note.setObjectName("SmallLabel")
         note.setWordWrap(True)
-        layout.addWidget(note)
+        adv_layout.addRow(note)
+        self.advanced_panel.setVisible(False)
+        layout.addWidget(self.advanced_panel)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -167,6 +170,11 @@ class ConnectDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    def _toggle_advanced(self, expanded: bool) -> None:
+        self.advanced_toggle.setText("Advanced ▾" if expanded else "Advanced ▸")
+        self.advanced_panel.setVisible(expanded)
+        self.adjustSize()
 
     def selected_mode(self) -> ConnectionMode:
         if self.observe_radio.isChecked():

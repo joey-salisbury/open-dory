@@ -690,3 +690,159 @@ def test_gamepad_poll_mapping_and_hotplug_events():
     dev._attached = False
     detached = backend.poll()
     assert not detached.attached and detached.interrupted
+
+
+def test_sys_status_battery_fallback_and_diagnostics(tmp_path):
+    _qapp()
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QSettings
+
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+    from open_dory.apps.pilot_qt.widgets import DiagnosticsDrawer
+    from open_dory.telemetry import (
+        BatteryStatus,
+        Observation,
+        SystemStatus,
+        TelemetrySnapshot,
+    )
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "batt.ini"), QSettings.Format.IniFormat)
+    )
+    coord = SessionCoordinator(preferences=store)
+    try:
+        mock_client = SimpleNamespace(
+            status=SimpleNamespace(
+                messages_received=42, messages_dropped=3, parse_errors=0
+            ),
+            video=SimpleNamespace(health=None),
+            capabilities={},
+            telemetry=TelemetrySnapshot(
+                battery=Observation(
+                    value=BatteryStatus(
+                        voltages=(65535,),
+                        current_battery=-1,
+                        battery_remaining=-1,
+                        current_consumed=-1,
+                    ),
+                    received_at=10.0,
+                    age=0.2,
+                    fresh=True,
+                    simulated=False,
+                    present_fields=("battery_remaining",),
+                    invalid_fields=("battery_remaining", "current_battery", "voltages"),
+                ),
+                system_status=Observation(
+                    value=SystemStatus(
+                        voltage_battery=11850, current_battery=200, battery_remaining=74
+                    ),
+                    received_at=10.0,
+                    age=0.1,
+                    fresh=True,
+                    simulated=False,
+                    present_fields=("voltage_battery", "battery_remaining"),
+                ),
+            ),
+        )
+        coord._connection = SimpleNamespace(
+            client=mock_client,
+            video=None,
+            busy=False,
+            blocked=False,
+            observation_only=True,
+            recovery=False,
+            session_ready=True,
+            state="Observing",
+            error="",
+            binding={"requested": "auto"},
+            result={},
+            cleanup_errors=[],
+        )
+        coord._active_mode = "udp_observe"
+        view = coord._build_view_state()
+        assert view.battery_remaining == 74
+        assert view.battery_voltage_mv == 11850
+        assert view.battery_source == "SYS_STATUS"
+        assert view.battery_fresh is True
+        assert view.messages_received == 42
+        assert view.messages_dropped == 3
+
+        drawer = DiagnosticsDrawer()
+        drawer.show()
+        drawer.update_state(view)
+        text = drawer.text.toPlainText()
+        assert "messages received=42 dropped=3 parse_errors=0" in text
+        assert "battery_source=SYS_STATUS" in text
+        drawer.close()
+    finally:
+        coord._connection = None
+        coord.close()
+
+
+def test_simplified_overlay_fullscreen_hud_and_connect_dialog():
+    _qapp()
+    from open_dory.apps.pilot_qt.controller import PilotViewState
+    from open_dory.apps.pilot_qt.dialogs import ConnectDialog
+    from open_dory.apps.pilot_qt.video_widget import VideoViewport
+
+    vp = VideoViewport()
+    vp.resize(1200, 700)
+    vp.set_fullscreen_mode(True)
+
+    # Ordinary manual hardware fullscreen hides UDP HARDWARE badge.
+    hw_view = PilotViewState(
+        connection_state="Armed",
+        session_mode="manual",
+        controls_enabled=True,
+        observed_armed=True,
+        commanded_pitch=0.25,
+        pitch_channels=(1525, 1512),
+        commanded_led=False,
+        mode="fine",
+        battery_remaining=80,
+        battery_fresh=True,
+        video_age=0.05,
+        video_stale=False,
+    )
+    vp.update_state(hw_view)
+    assert vp.fullscreen_pill.mode_badge.isHidden()
+    assert "ARMED" in vp.fullscreen_pill.status_label.text()
+    assert "80%" in vp.fullscreen_pill.battery_label.text()
+    assert vp.overlay.pitch_val.text() == "+25% cmd"
+    assert not hasattr(vp.overlay, "pitch_ch_val")
+    assert not hasattr(vp.overlay, "vid_val")
+
+    # Switching mode in fullscreen triggers transient toast.
+    vp.update_state(
+        PilotViewState(**{**hw_view.__dict__, "mode": "cruise", "commanded_led": True})
+    )
+    assert not vp.toast.isHidden()
+    assert "Cruise" in vp.toast.label.text()
+    assert vp.toast._hide_timer.isActive()
+
+    # Simulation fullscreen ALWAYS retains unmistakable SIMULATION badge.
+    vp.update_state(
+        PilotViewState(
+            **{**hw_view.__dict__, "session_mode": "simulation", "simulated": True}
+        )
+    )
+    assert not vp.fullscreen_pill.mode_badge.isHidden()
+    assert "SIMULATION" in vp.fullscreen_pill.mode_badge.text()
+
+    # Stale video warning remains visible in fullscreen.
+    vp.update_state(PilotViewState(**{**hw_view.__dict__, "video_stale": True}))
+    assert not vp.stale_banner.isHidden()
+    vp.close()
+
+    # ConnectDialog hides manual bind address under Advanced and omits raw RC bounds.
+    dlg = ConnectDialog()
+    assert dlg.advanced_panel.isHidden()
+    dlg.advanced_toggle.setChecked(True)
+    assert not dlg.advanced_panel.isHidden()
+    labels = [dlg.profile_combo.itemText(i) for i in range(dlg.profile_combo.count())]
+    assert all(
+        "RC" not in lbl and "120" not in lbl and "400" not in lbl for lbl in labels
+    )
+    dlg.close()

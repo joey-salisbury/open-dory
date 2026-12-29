@@ -415,8 +415,39 @@ QCheckBox {{
 }}
 
 QRadioButton {{
-    spacing: 8px;
+    spacing: 10px;
     color: {TEXT_PRIMARY};
+    font-weight: 500;
+}}
+
+QRadioButton::indicator {{
+    width: 15px;
+    height: 15px;
+    border-radius: 8px;
+    border: 2px solid #5A7088;
+    background-color: {BG_CANVAS};
+}}
+
+QRadioButton::indicator:hover {{
+    border-color: {ACCENT_CYAN};
+}}
+
+QRadioButton::indicator:checked {{
+    border: 2px solid {ACCENT_CYAN};
+    background-color: {ACCENT_CYAN};
+}}
+
+QFrame#TransientToast {{
+    background-color: rgba(11, 15, 20, 215);
+    border: 1px solid rgba(34, 184, 207, 140);
+    border-radius: 12px;
+}}
+
+QLabel#ToastText {{
+    color: {TEXT_PRIMARY};
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 12px;
 }}
 
 QTableWidget {{

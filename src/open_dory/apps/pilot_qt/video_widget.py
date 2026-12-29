@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import (
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -139,16 +140,49 @@ class VideoCanvas(QWidget):
         painter.end()
 
 
+class PitchBar(QWidget):
+    """Compact center-zero bar visualizing commanded pitch (-1..+1), not measured angle."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._value: Optional[float] = None
+        self.setFixedSize(112, 8)
+
+    def set_value(self, value: Optional[float]) -> None:
+        clamped = None if value is None else max(-1.0, min(1.0, float(value)))
+        if self._value != clamped:
+            self._value = clamped
+            self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        mid = w / 2.0
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#263241"))
+        painter.drawRoundedRect(QRectF(0, 1, w, h - 2), 3, 3)
+        if self._value is not None and abs(self._value) > 0.005:
+            painter.setBrush(QColor("#22B8CF"))
+            span = (w / 2.0) * abs(self._value)
+            left = mid if self._value >= 0 else mid - span
+            painter.drawRoundedRect(QRectF(left, 1, span, h - 2), 2, 2)
+        painter.setBrush(QColor("#98A6B5"))
+        painter.drawRect(QRectF(mid - 0.75, 0, 1.5, h))
+        painter.end()
+
+
 class TelemetryOverlay(QFrame):
-    """Collapsible corner overlay displaying only real, provenance-labeled fields."""
+    """Compact corner overlay showing simplified real telemetry only."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("TelemetryOverlay")
         self._show_unvalidated = False
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(5)
+        layout.setContentsMargins(12, 9, 12, 9)
+        layout.setSpacing(4)
 
         title = QLabel("TELEMETRY")
         title.setObjectName("OverlayTitle")
@@ -156,7 +190,7 @@ class TelemetryOverlay(QFrame):
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
-        grid.setVerticalSpacing(4)
+        grid.setVerticalSpacing(3)
         layout.addLayout(grid)
 
         def row(r: int, name: str) -> tuple[QLabel, QLabel]:
@@ -168,20 +202,20 @@ class TelemetryOverlay(QFrame):
             grid.addWidget(v, r, 1, Qt.AlignmentFlag.AlignRight)
             return k, v
 
-        self._pitch_key, self.pitch_val = row(0, "Cmd pitch")
-        self._pitch_ch_key, self.pitch_ch_val = row(1, "ch2 / ch8")
+        self._pitch_key, self.pitch_val = row(0, "Pitch (cmd)")
+        self.pitch_bar = PitchBar()
+        grid.addWidget(self.pitch_bar, 1, 0, 1, 2, Qt.AlignmentFlag.AlignRight)
         self._batt_key, self.batt_val = row(2, "Battery*")
-        self._vid_key, self.vid_val = row(3, "Video age")
-        self._press_key, self.press_val = row(4, "Pressure*")
-        self._att_key, self.att_val = row(5, "Attitude*")
-        self._hdg_key, self.hdg_val = row(6, "Heading*")
+        self._press_key, self.press_val = row(3, "Pressure*")
+        self._att_key, self.att_val = row(4, "Attitude*")
+        self._hdg_key, self.hdg_val = row(5, "Heading*")
 
-        self.note = QLabel("*Raw/unvalidated; pitch is commanded, not measured.")
+        self.note = QLabel("*Cmd ≠ angle; sensors unvalidated.")
         self.note.setObjectName("SmallLabel")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
 
-        self.setMaximumWidth(290)
+        self.setMaximumWidth(260)
         self.set_show_unvalidated(False)
 
     def set_show_unvalidated(self, enabled: bool) -> None:
@@ -199,41 +233,42 @@ class TelemetryOverlay(QFrame):
         self.adjustSize()
 
     def update_state(self, view: PilotViewState) -> None:
-        """Update labels with explicit freshness/unvalidated qualifiers."""
-        if view.commanded_pitch is not None and view.pitch_channels is not None:
-            self.pitch_val.setText(f"{view.commanded_pitch:+.3f} (cmd)")
-            self.pitch_ch_val.setText(
-                f"{view.pitch_channels[0]} / {view.pitch_channels[1]}"
+        """Update simplified labels; raw channels/counters live in Diagnostics."""
+        if view.commanded_pitch is not None:
+            pct = round(view.commanded_pitch * 100)
+            _set_text(self.pitch_val, f"{pct:+d}% cmd")
+            self.pitch_bar.set_value(view.commanded_pitch)
+        else:
+            _set_text(self.pitch_val, "—")
+            self.pitch_bar.set_value(None)
+
+        batt_text = (
+            _format_battery(view)
+            if (
+                view.battery_remaining is not None
+                or view.battery_voltage_mv is not None
             )
-        else:
-            self.pitch_val.setText("Unavailable")
-            self.pitch_ch_val.setText("—")
-
-        self.batt_val.setText(_format_battery(view))
-
-        if view.video_age is None:
-            self.vid_val.setText("No frame")
-        else:
-            flag = " STALE" if view.video_stale else ""
-            self.vid_val.setText(f"{view.video_age:.2f}s{flag}")
+            else "No telemetry"
+        )
+        _set_text(self.batt_val, batt_text)
 
         if view.pressure_abs is not None:
             st = "" if view.pressure_fresh else " stale"
-            self.press_val.setText(f"{view.pressure_abs:.1f} raw{st}")
+            _set_text(self.press_val, f"{view.pressure_abs:.1f} raw{st}")
         else:
-            self.press_val.setText("Unavailable")
+            _set_text(self.press_val, "No telemetry")
 
         if view.attitude_raw is not None:
             r, p, y = view.attitude_raw
             st = "" if view.attitude_fresh else " stale"
-            self.att_val.setText(f"{r:.2f}/{p:.2f}/{y:.2f}{st}")
+            _set_text(self.att_val, f"{r:.2f}/{p:.2f}/{y:.2f}{st}")
         else:
-            self.att_val.setText("Unavailable")
+            _set_text(self.att_val, "No telemetry")
 
         if view.heading_raw is not None:
-            self.hdg_val.setText(f"{view.heading_raw} raw")
+            _set_text(self.hdg_val, f"{view.heading_raw} raw")
         else:
-            self.hdg_val.setText("Unavailable")
+            _set_text(self.hdg_val, "No telemetry")
         self.adjustSize()
 
 
@@ -439,8 +474,55 @@ class StateCard(QFrame):
         self.recovery_btn.setEnabled(view.can_recover)
 
 
+class TransientHudToast(QFrame):
+    """Fading pill for transient mode/lighting feedback in fullscreen."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("TransientToast")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 2, 6, 2)
+        self.label = QLabel("")
+        self.label.setObjectName("ToastText")
+        layout.addWidget(self.label)
+
+        self._effect = QGraphicsOpacityEffect(self)
+        self._effect.setOpacity(0.0)
+        self.setGraphicsEffect(self._effect)
+
+        self._fade_anim = QPropertyAnimation(self._effect, b"opacity", self)
+        self._fade_anim.setDuration(450)
+        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade_anim.finished.connect(self._on_anim_finished)
+
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.setInterval(2600)
+        self._hide_timer.timeout.connect(self._fade_out)
+        self.hide()
+
+    def show_message(self, text: str) -> None:
+        """Display a transient message, then fade out automatically."""
+        _set_text(self.label, text)
+        self.adjustSize()
+        self._fade_anim.stop()
+        self._effect.setOpacity(1.0)
+        self.show()
+        self._hide_timer.start()
+
+    def _fade_out(self) -> None:
+        self._fade_anim.stop()
+        self._fade_anim.setStartValue(self._effect.opacity())
+        self._fade_anim.setEndValue(0.0)
+        self._fade_anim.start()
+
+    def _on_anim_finished(self) -> None:
+        if self._effect.opacity() <= 0.01:
+            self.hide()
+
+
 class FullscreenStatusPill(QFrame):
-    """Compact status bar retained in fullscreen so connection/arm state stays visible."""
+    """Compact always-visible status bar retained in fullscreen."""
 
     exit_fullscreen = Signal()
 
@@ -448,60 +530,61 @@ class FullscreenStatusPill(QFrame):
         super().__init__(parent)
         self.setObjectName("FullscreenPill")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 6, 8, 6)
+        layout.setContentsMargins(12, 5, 8, 5)
         layout.setSpacing(10)
 
         self.mode_badge = QLabel("SIMULATION")
         self.mode_badge.setObjectName("ModeBadge")
-        layout.addWidget(self.mode_badge)
+        layout.addWidget(self.mode_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.status_label = QLabel("○ Not connected")
         self.status_label.setObjectName("StatusPill")
-        layout.addWidget(self.status_label)
-
-        self.profile_label = QLabel("")
-        self.profile_label.setObjectName("MutedLabel")
-        layout.addWidget(self.profile_label)
+        layout.addWidget(self.status_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         self.battery_label = QLabel("Batt: —")
         self.battery_label.setObjectName("MutedLabel")
-        layout.addWidget(self.battery_label)
+        layout.addWidget(self.battery_label, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        self.exit_btn = QPushButton("Exit Fullscreen (F11)")
+        self.exit_btn = QPushButton("Exit (F11)")
         self.exit_btn.setObjectName("GhostButton")
         self.exit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.exit_btn.clicked.connect(self.exit_fullscreen.emit)
-        layout.addWidget(self.exit_btn)
+        layout.addWidget(self.exit_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
     def update_state(self, view: PilotViewState) -> None:
         text, tone = _status_text_and_tone(view)
         _set_text(self.status_label, text)
         _set_property(self.status_label, "tone", tone)
 
+        # Hide mode badge in ordinary hardware piloting; always retain SIMULATION.
         if view.session_mode == "simulation":
-            badge_text, badge_mode = "SIMULATION", "simulation"
+            _set_text(self.mode_badge, "SIMULATION")
+            _set_property(self.mode_badge, "mode", "simulation")
+            self.mode_badge.setVisible(True)
         elif view.session_mode == "manual":
-            badge_text, badge_mode = "UDP HARDWARE", "hardware"
+            self.mode_badge.setVisible(False)
         elif view.session_mode == "observation":
-            badge_text, badge_mode = "OBSERVE ONLY", "observation"
+            _set_text(self.mode_badge, "OBSERVE ONLY")
+            _set_property(self.mode_badge, "mode", "observation")
+            self.mode_badge.setVisible(True)
         elif view.session_mode == "recovery":
-            badge_text, badge_mode = "RECOVERY", "recovery"
+            _set_text(self.mode_badge, "RECOVERY")
+            _set_property(self.mode_badge, "mode", "recovery")
+            self.mode_badge.setVisible(True)
         else:
-            badge_text, badge_mode = "OFFLINE", "offline"
-        _set_text(self.mode_badge, badge_text)
-        _set_property(self.mode_badge, "mode", badge_mode)
+            _set_text(self.mode_badge, "OFFLINE")
+            _set_property(self.mode_badge, "mode", "offline")
+            self.mode_badge.setVisible(True)
 
-        if view.controls_enabled:
-            name = (
-                "Cruise"
-                if view.mode == "cruise"
-                else ("Fine Control" if view.mode == "fine" else view.mode.title())
+        batt_text = (
+            _format_battery(view)
+            if (
+                view.battery_remaining is not None
+                or view.battery_voltage_mv is not None
             )
-            _set_text(self.profile_label, name)
-            self.profile_label.setVisible(True)
-        else:
-            self.profile_label.setVisible(False)
-        _set_text(self.battery_label, f"Batt*: {_format_battery(view)}")
+            else "—"
+        )
+        _set_text(self.battery_label, f"Batt*: {batt_text}")
         self.adjustSize()
 
 
@@ -548,12 +631,51 @@ class VideoViewport(QWidget):
         self.overlay_btn.setToolTip("Show or hide telemetry overlay")
         self.overlay_btn.toggled.connect(self._on_overlay_toggled)
 
+        self._overlay_btn_effect = QGraphicsOpacityEffect(self.overlay_btn)
+        self._overlay_btn_effect.setOpacity(1.0)
+        self.overlay_btn.setGraphicsEffect(self._overlay_btn_effect)
+        self._overlay_btn_fade = QPropertyAnimation(
+            self._overlay_btn_effect, b"opacity", self
+        )
+        self._overlay_btn_fade.setDuration(400)
+        self._idle_timer = QTimer(self)
+        self._idle_timer.setSingleShot(True)
+        self._idle_timer.setInterval(3000)
+        self._idle_timer.timeout.connect(self._fade_idle_controls)
+
+        self.toast = TransientHudToast(self)
+        self._prev_mode: Optional[str] = None
+        self._prev_led: Optional[bool] = None
+        self._prev_pending: Optional[str] = None
+
         self.fullscreen_btn = QPushButton("Fullscreen", self)
         self.fullscreen_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.fullscreen_btn.setToolTip("Toggle fullscreen (F11)")
         self.fullscreen_btn.clicked.connect(self.toggle_fullscreen.emit)
 
+        self.setMouseTracking(True)
+        self.canvas.setMouseTracking(True)
         self.setMinimumSize(640, 360)
+
+    def _wake_controls(self) -> None:
+        self._overlay_btn_fade.stop()
+        self._overlay_btn_effect.setOpacity(1.0)
+        if self._fullscreen:
+            self._idle_timer.start()
+        else:
+            self._idle_timer.stop()
+
+    def _fade_idle_controls(self) -> None:
+        if not self._fullscreen:
+            return
+        self._overlay_btn_fade.stop()
+        self._overlay_btn_fade.setStartValue(self._overlay_btn_effect.opacity())
+        self._overlay_btn_fade.setEndValue(0.22)
+        self._overlay_btn_fade.start()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self._wake_controls()
+        super().mouseMoveEvent(event)
 
     def _on_overlay_toggled(self, checked: bool) -> None:
         self._overlay_enabled = checked
@@ -577,6 +699,7 @@ class VideoViewport(QWidget):
         """Show compact connection/arming pill in fullscreen mode."""
         self._fullscreen = active
         self.fullscreen_btn.setText("Exit Fullscreen" if active else "Fullscreen")
+        self._wake_controls()
         self._reposition()
 
     def set_frame(self, image: Optional[QImage]) -> None:
@@ -614,6 +737,27 @@ class VideoViewport(QWidget):
         self.stale_banner.adjustSize()
 
         self.canvas.set_dimmed(show_stale or show_card)
+
+        # Transient fullscreen hints for mode/pending/lighting changes.
+        if self._fullscreen and live_session and view.controls_enabled:
+            if self._prev_pending != view.pending_mode and view.pending_mode:
+                self.toast.show_message(
+                    f"{view.pending_mode.title()} pending — center movement sticks"
+                )
+            elif self._prev_mode is not None and view.mode != self._prev_mode:
+                label = (
+                    "Cruise"
+                    if view.mode == "cruise"
+                    else ("Fine Control" if view.mode == "fine" else view.mode.title())
+                )
+                self.toast.show_message(f"Mode: {label}")
+            elif self._prev_led is not None and view.commanded_led != self._prev_led:
+                state_txt = "ON (cmd)" if view.commanded_led else "OFF (cmd)"
+                self.toast.show_message(f"Lights: {state_txt}")
+        self._prev_mode = view.mode if view.controls_enabled else None
+        self._prev_led = view.commanded_led if view.controls_enabled else None
+        self._prev_pending = view.pending_mode if view.controls_enabled else None
+
         self._reposition()
 
     def _reposition(self) -> None:
@@ -645,6 +789,12 @@ class VideoViewport(QWidget):
 
         self.stale_banner.move(
             max(12, (w - self.stale_banner.width()) // 2), top_offset
+        )
+
+        self.toast.adjustSize()
+        self.toast.move(
+            max(12, (w - self.toast.width()) // 2),
+            max(12, h - self.toast.height() - 22),
         )
 
         if self.state_card.isVisible():

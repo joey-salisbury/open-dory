@@ -150,7 +150,11 @@ class PilotViewState:
     battery_voltage_mv: Optional[int] = None
     battery_age: Optional[float] = None
     battery_fresh: bool = False
+    battery_source: str = "none"
     battery_invalid_fields: tuple[str, ...] = ()
+    messages_received: int = 0
+    messages_dropped: int = 0
+    parse_errors: int = 0
     pressure_abs: Optional[float] = None
     pressure_age: Optional[float] = None
     pressure_fresh: bool = False
@@ -803,7 +807,11 @@ class SessionCoordinator(QObject):
         battery_voltage_mv: Optional[int] = None
         battery_age: Optional[float] = None
         battery_fresh = False
+        battery_source = "none"
         battery_invalid: tuple[str, ...] = ()
+        messages_received = 0
+        messages_dropped = 0
+        parse_errors = 0
         pressure_abs: Optional[float] = None
         pressure_age: Optional[float] = None
         pressure_fresh = False
@@ -814,6 +822,10 @@ class SessionCoordinator(QObject):
         led_authorized = False
 
         if client is not None:
+            cstat = client.status
+            messages_received = int(cstat.messages_received)
+            messages_dropped = int(cstat.messages_dropped)
+            parse_errors = int(cstat.parse_errors)
             tel = client.telemetry
             if tel.battery is not None:
                 battery_age = float(tel.battery.age)
@@ -825,8 +837,31 @@ class SessionCoordinator(QObject):
                     and val.battery_remaining >= 0
                 ):
                     battery_remaining = int(val.battery_remaining)
+                    battery_source = "BATTERY_STATUS"
                 if val.voltages and val.voltages[0] not in (0, 65535):
                     battery_voltage_mv = int(val.voltages[0])
+                    if battery_source == "none":
+                        battery_source = "BATTERY_STATUS"
+            if (
+                battery_remaining is None
+                and battery_voltage_mv is None
+                and tel.system_status is not None
+            ):
+                sys_val = tel.system_status.value
+                sys_invalid = tuple(tel.system_status.invalid_fields)
+                battery_age = float(tel.system_status.age)
+                battery_fresh = bool(tel.system_status.fresh)
+                battery_invalid = sys_invalid
+                if (
+                    "battery_remaining" not in sys_invalid
+                    and sys_val.battery_remaining >= 0
+                ):
+                    battery_remaining = int(sys_val.battery_remaining)
+                    battery_source = "SYS_STATUS"
+                if sys_val.voltage_battery not in (0, 65535):
+                    battery_voltage_mv = int(sys_val.voltage_battery)
+                    if battery_source == "none":
+                        battery_source = "SYS_STATUS"
             if tel.pressure is not None:
                 pressure_abs = float(tel.pressure.value.press_abs)
                 pressure_age = float(tel.pressure.age)
@@ -898,7 +933,11 @@ class SessionCoordinator(QObject):
                 battery_voltage_mv=battery_voltage_mv,
                 battery_age=battery_age,
                 battery_fresh=battery_fresh,
+                battery_source=battery_source,
                 battery_invalid_fields=battery_invalid,
+                messages_received=messages_received,
+                messages_dropped=messages_dropped,
+                parse_errors=parse_errors,
                 pressure_abs=pressure_abs,
                 pressure_age=pressure_age,
                 pressure_fresh=pressure_fresh,
@@ -971,7 +1010,11 @@ class SessionCoordinator(QObject):
             battery_voltage_mv=battery_voltage_mv,
             battery_age=battery_age,
             battery_fresh=battery_fresh,
+            battery_source=battery_source,
             battery_invalid_fields=battery_invalid,
+            messages_received=messages_received,
+            messages_dropped=messages_dropped,
+            parse_errors=parse_errors,
             pressure_abs=pressure_abs,
             pressure_age=pressure_age,
             pressure_fresh=pressure_fresh,
