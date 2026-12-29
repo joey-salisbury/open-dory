@@ -302,7 +302,6 @@ def test_monitor_never_creates_client(monkeypatch):
 @pytest.mark.parametrize(
     "flags",
     [
-        ["--transport", "udp"],
         ["--duration", "nan"],
         ["--controller-index", "-1"],
         ["--deadzone", "0", "1", "0"],
@@ -395,7 +394,12 @@ def test_status_disarmed_pitch_and_led_always_visible():
 def test_controller_axes_triggers_a_reset_and_focus_boundary():
     pg = MagicMock()
     pg.event.get.return_value = []
-    pg.key.get_pressed.return_value = {pg.K_ESCAPE: False}
+    pg.key.get_pressed.return_value = {
+        pg.K_ESCAPE: False,
+        pg.K_F5: False,
+        pg.K_F6: False,
+        pg.K_F7: False,
+    }
     window = PilotWindow.__new__(PilotWindow)
     window.pg, window.source, window.device = pg, "gamepad", MagicMock()
     window.device.attached.return_value = True
@@ -523,6 +527,9 @@ def test_keyboard_pitch_light_reset_no_deadman():
         "K_q",
         "K_c",
         "K_l",
+        "K_F5",
+        "K_F6",
+        "K_F7",
     )
     keys = {getattr(pg, name): False for name in names}
     for name in ("K_w", "K_r", "K_d", "K_e", "K_c", "K_l"):
@@ -536,9 +543,13 @@ def test_keyboard_pitch_light_reset_no_deadman():
 
 
 def test_startup_failure_local_cleanup(monkeypatch):
-    monkeypatch.setattr(app, "PilotWindow", Window)
+    class FailureWindow(Window):
+        def draw(self, frame, lines):
+            self.ready |= any("Connection failed" in line for line in lines)
+
+    monkeypatch.setattr(app, "PilotWindow", FailureWindow)
     monkeypatch.setattr(
         app, "initialize", MagicMock(side_effect=RuntimeError("startup failed"))
     )
-    assert app.main([]) == 1
+    assert app.main([]) == 0
     assert Window.instances[-1].closed

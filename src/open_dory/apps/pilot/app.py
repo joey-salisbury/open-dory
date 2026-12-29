@@ -30,8 +30,8 @@ from open_dory.apps.pilot._diagnostics import (
 )
 from open_dory.apps.pilot._logic import PilotLogic, Profile
 from open_dory.apps.pilot._motor import initialize
-from open_dory.apps.pilot._shutdown import disarm_before_close
 from open_dory.apps.pilot._window import PilotWindow
+from open_dory.exceptions import ConnectionLostError, SessionStateError
 from open_dory.motors import AxisConfig, ControlConfig
 
 
@@ -121,7 +121,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--controller-index", type=int, default=0)
     for name in ("connect", "control", "propulsion", "led"):
         p.add_argument(f"--authorize-{name}", action="store_true")
-    p.add_argument("--bind-address", default="0.0.0.0")
+    p.add_argument(
+        "--bind-address",
+        default="auto",
+        help="auto selects the local route to Dory each attempt; explicit IPv4 overrides",
+    )
+    p.add_argument(
+        "--recovery-only",
+        action="store_true",
+        help="explicitly connect and request disarm only; no propulsion authority",
+    )
     p.add_argument(
         "--profile", choices=("acceptance", "precision", "custom"), default="acceptance"
     )
@@ -162,6 +171,20 @@ def status_lines(
     return [
         f"{'MEMORY / SYNTHETIC' if state.simulated else 'UDP'}  {vehicle.state}  "
         f"{state.transition.phase}  observed armed={state.observed_armed} age={state.observed_age:.2f}s",
+        "CONNECTION: "
+        + (
+            "Connection lost; vehicle state unknown"
+            if not state.fresh or state.revoked
+            else (
+                "Armed"
+                if state.observed_armed is True
+                else (
+                    "Ready/disarmed"
+                    if state.observed_armed is False
+                    else "Vehicle state unknown"
+                )
+            )
+        ),
         f"NEXT: {logic.reason}",
         f"RETAINED COMMANDED PITCH {state.commanded_pitch:+.3f} "
         f"ch2/ch8={state.pitch_channels} (not measured angle)",
@@ -179,67 +202,50 @@ def status_lines(
 
 
 def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]]:
-    """Service input first; startup/conversion/log I/O never runs on input thread."""
+    """Persistent SDL lifecycle; only unexpected application errors end the window."""
+    from open_dory.apps.pilot._connection import PilotConnection
+
     window: Any = None
-    client: Any = None
-    video: Any = None
-    worker: Any = None
+    connection = PilotConnection(
+        args, profile, DoryClient, initialize, VideoPreparation
+    )
     logic: Any = None
-    ready = threading.Event()
-    errors: deque[str] = deque(maxlen=16)
+    logic_client: Any = None
     report: dict[str, Any] = dict(
         simulated=args.transport == "memory", profile=asdict(profile)
     )
-    samples: deque[dict[str, Any]] = deque(maxlen=128)
     timing = dict(poll=0.0, control=0.0, display=0.0, cycle=0.0)
-    code = 1
-    cycles = 0
-    previous_at = None
-    last_draw = 0.0
-    last_health = 0.0
-    last_status: Any = None
-    reason = "normal_exit"
-    primary_error = None
-    cleanup_errors: list[str] = []
+    samples: deque[dict[str, Any]] = deque(maxlen=128)
+    cycles, code = 0, 0
+    previous = None
+    previous_actions = (False, False, False)
+    last_draw = last_health = 0.0
+    reason, primary_error = "normal_exit", None
     try:
         window = PilotWindow(args.input, args.controller_index)
         report["controller"] = window.identity
         if not args.monitor_input:
-            client = DoryClient(
-                transport=args.transport,
-                authorize_connect=args.authorize_connect,
-                bind_address=args.bind_address,
-                video=True,
-            )
-
-            def startup() -> None:
-                try:
-                    initialize(
-                        client,
-                        profile.control,
-                        authorize_led=args.authorize_led or args.transport == "memory",
-                    )
-                except Exception as exc:
-                    errors.append(str(exc))
-                finally:
-                    ready.set()
-
-            worker = threading.Thread(target=startup, name="pilot.startup", daemon=True)
-            worker.start()
-            video = VideoPreparation(client)
+            connection.start(recovery=args.recovery_only)
         started = time.monotonic()
         while True:
-            poll_at = time.monotonic()
+            at = time.monotonic()
             sample = window.poll()
             now = time.monotonic()
-            timing["poll"] = max(timing["poll"], now - poll_at)
-            if previous_at is not None:
-                gap = sample.at - previous_at
+            timing["poll"] = max(timing["poll"], now - at)
+            cycles += 1
+            if previous is not None:
+                gap = sample.at - previous
                 timing["cycle"] = max(timing["cycle"], gap)
                 if gap >= 0.1:
                     samples.append(dict(at=sample.at, gap=gap, stage="input_cycle"))
-            previous_at = sample.at
-            cycles += 1
+            previous = sample.at
+            if (
+                sample.quit
+                or args.duration is not None
+                and now - started >= args.duration
+            ):
+                reason = "user_exit" if sample.quit else "duration_elapsed"
+                break
             if args.monitor_input:
                 if now - last_draw >= 0.1:
                     logging.info("input %s", asdict(sample))
@@ -248,136 +254,108 @@ def run(args: argparse.Namespace, profile: Profile) -> tuple[int, dict[str, Any]
                         ["OFFLINE INPUT MONITOR (no SDK/sockets)", str(asdict(sample))],
                     )
                     last_draw = now
-                if sample.quit or now - started >= args.monitor_seconds:
-                    reason = "user_exit" if sample.quit else "monitor_duration"
-                    code = 0
+                if now - started >= args.monitor_seconds:
+                    reason = "monitor_duration"
                     break
                 window.pace()
                 continue
-            if errors:
-                raise RuntimeError(errors[0])
-            if client.status.state == "FAILED":
-                raise RuntimeError(client.status.last_error)
-            if ready.is_set() and logic is None:
-                logic = PilotLogic(client.motors, profile)
+            actions = (
+                sample.retry_connection,
+                sample.cancel_connection,
+                sample.recover_disarm,
+            )
+            if actions[1] and not previous_actions[1]:
+                connection.cancel()
+                logic = None
+            elif sample.focused and sample.connected and not sample.interrupted:
+                if actions[2] and not previous_actions[2]:
+                    connection.start(recovery=True)
+                elif actions[0] and not previous_actions[0]:
+                    connection.start(recovery=False)
+            previous_actions = actions
+            client, video = connection.client, connection.video
+            at = time.monotonic()
             if (
-                sample.quit
-                or args.duration is not None
-                and now - started >= args.duration
+                connection.session_ready
+                and client is not None
+                and client.status.state == "CONNECTED"
             ):
-                reason = "user_exit" if sample.quit else "duration_elapsed"
-                code = 0
-                break
-            control_at = time.monotonic()
-            if logic is not None:
-                logic.step(sample, now)
-            elif now - started >= 60:
-                raise RuntimeError("startup deadline exhausted")
-            timing["control"] = max(timing["control"], time.monotonic() - control_at)
-            # Render at 20Hz while polling inputs at 60Hz. No stale sample is
-            # re-submitted by the video/log workers if display stalls.
+                if logic_client is not client:
+                    logic = PilotLogic(client.motors, profile)
+                    logic_client = client
+                try:
+                    logic.step(sample, now)
+                except (ConnectionLostError, SessionStateError) as exc:
+                    connection.fail(str(exc))
+                    logic = None
+                except Exception:
+                    # A worker may fail between the snapshot and the guarded API call.
+                    if connection.session_ready and client.status.state == "CONNECTED":
+                        raise
+            else:
+                logic = None
+            timing["control"] = max(timing["control"], time.monotonic() - at)
             if now - last_draw >= 0.05:
-                display_at = time.monotonic()
-                lines = (
-                    status_lines(client, logic, video, profile)
-                    if logic is not None
-                    else [
-                        "Initializing; input remains responsive",
-                        "RETAINED PITCH: new session starts centered",
+                at = time.monotonic()
+                if logic is not None and video is not None:
+                    lines = status_lines(client, logic, video, profile)
+                else:
+                    lines = [
+                        f"CONNECTION: {connection.state}",
+                        "NEXT: "
+                        + (connection.error or "Please wait; F6 cancels the attempt"),
+                        "Vehicle physical state UNKNOWN; unavailable is not disarmed.",
+                        "VIDEO STALE / unavailable; retained image is not live.",
+                        "F5 Retry Connection | F6 Cancel | F7 Connect for disarm only",
+                        "Recovery cannot arm, move, adjust pitch or lighting.",
                     ]
+                window.draw(
+                    video.latest() if logic is not None and video is not None else None,
+                    lines,
                 )
-                signature = (
-                    (lines[0].split("age=")[0], logic.reason)
-                    if logic is not None
-                    else None
-                )
-                if signature != last_status:
-                    logging.info("pilot status %s", signature)
-                    log_health(client, video)
-                    last_status = signature
-                window.draw(video.latest(), lines)
-                elapsed = time.monotonic() - display_at
-                timing["display"] = max(timing["display"], elapsed)
-                if elapsed >= 0.1:
-                    samples.append(dict(at=display_at, gap=elapsed, stage="display"))
+                timing["display"] = max(timing["display"], time.monotonic() - at)
+                if time.monotonic() - at >= 0.1:
+                    samples.append(
+                        dict(at=at, gap=time.monotonic() - at, stage="display")
+                    )
                 last_draw = now
-            if now - last_health >= 5:
+            if now - last_health >= 5 and client is not None:
                 log_health(client, video)
                 last_health = now
             window.pace()
     except KeyboardInterrupt:
         reason, primary_error, code = "keyboard_interrupt", "KeyboardInterrupt", 130
-        report["interrupted"] = True
     except Exception as exc:
-        reason = "application_error"
-        if client is not None and client.status.state == "FAILED":
-            reason = "connection_lost"
-        primary_error = str(exc) or type(exc).__name__
-        errors.append(primary_error)
-        logging.exception("Pilot failed; physical stopping is not inferred")
+        reason, primary_error, code = "application_error", str(exc), 1
+        logging.exception("Pilot application error; physical stopping not inferred")
     finally:
         logging.info("pilot terminating reason=%s error=%s", reason, primary_error)
-        shutdown = disarm_before_close(client, logic)
-        report["shutdown"] = shutdown
-        if shutdown["outcome"] in ("unconfirmed", "session_unavailable"):
-            message = "disarm unconfirmed; physical vehicle state unknown; operator intervention required"
-            errors.append(message)
-            logging.error("%s: %s", message, shutdown)
-        else:
-            logging.info(
-                "shutdown outcome=%s; physical stopping not inferred", shutdown
-            )
-
-        def cleanup(label: str, action: Any) -> None:
-            try:
-                action()
-                logging.info("cleanup %s complete", label)
-            except (Exception, KeyboardInterrupt) as exc:
-                message = f"{label}: {str(exc) or type(exc).__name__}"
-                cleanup_errors.append(message)
-                logging.error("cleanup failed %s", message, exc_info=True)
-
-        if client is not None:
-            log_health(client, video)
-            if logic is not None:
-                cleanup(
-                    "motor snapshot",
-                    lambda: report.update(
-                        motor_before_close=asdict(client.motors.status)
-                    ),
-                )
-        if video is not None:
-            cleanup("video preparation", video.close)
-        if client is not None:
-            cleanup("client", client.close)
-        if worker is not None:
-
-            def join_startup() -> None:
-                worker.join(3)
-                if worker.is_alive():
-                    raise RuntimeError("startup worker did not stop")
-
-            cleanup("startup worker", join_startup)
+        connection.close()
+        report.update(connection.result)
         if window is not None:
-            cleanup("window", window.close)
-        report["cleanup_complete"] = not cleanup_errors
-        if client is not None:
-
-            def check_close_report() -> None:
-                close_report = client.close_report
-                if close_report is None or not close_report.complete:
-                    raise RuntimeError("client cleanup not confirmed")
-
-            cleanup("client cleanup report", check_close_report)
-            report["cleanup_complete"] = not cleanup_errors
-    if (errors or cleanup_errors) and code != 130:
+            try:
+                window.close()
+            except Exception as exc:
+                connection.cleanup_errors.append(f"window: {exc}")
+        report["connection_attempts"] = list(connection.history)
+        report["connection_state"] = connection.state
+        report["cleanup_errors"] = connection.cleanup_errors
+        report["cleanup_complete"] = not connection.cleanup_errors
+    errors = [primary_error] if primary_error else []
+    shutdown = report.setdefault(
+        "shutdown", {"outcome": "not_available", "physical_state": "unknown"}
+    )
+    if shutdown["outcome"] in ("unconfirmed", "session_unavailable"):
+        errors.append(
+            "disarm unconfirmed; physical vehicle state unknown; operator intervention required"
+        )
+    if (errors or connection.cleanup_errors) and code != 130:
         code = 1
     report.update(
         exit_code=code,
         termination_reason=reason,
         primary_error=primary_error,
-        cleanup_errors=cleanup_errors,
-        errors=list(errors),
+        errors=errors,
         input_cycles=cycles,
         max_stage_seconds=timing,
         slow_cycles=list(samples),
@@ -398,14 +376,6 @@ def main(argv: Optional[list[str]] = None) -> int:
                 raise ValueError(f"{name} must be finite and positive")
         if args.monitor_input and args.transport != "memory":
             raise ValueError("input monitor is offline only")
-        if args.transport == "udp" and not (
-            args.authorize_connect
-            and args.authorize_control
-            and args.authorize_propulsion
-        ):
-            raise ValueError(
-                "UDP requires explicit connect/control/propulsion flags after approval"
-            )
         if (
             args.bounds
             and args.profile != "custom"
