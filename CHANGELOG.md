@@ -10,10 +10,11 @@ package publication are completed.
 
 - **Desktop Pilot MVP (`opendory-pilot`):** PySide6 graphical reference
   application (`open-dory[video,piloting,gui]`) with clean disconnected startup,
-  explicit connection modes (Manual Piloting, Observation Only, Restricted
-  Recovery), windowed/fullscreen live video, progressive video display during
-  initialization, collapsible raw/unvalidated telemetry overlay, battery status
-  with provenance tooltips, and expandable Diagnostics drawer.
+  explicit connection modes (Manual Piloting and Observation Only; Restricted
+  Recovery is disabled pending safety validation), windowed/fullscreen live
+  video, progressive video display during initialization, collapsible
+  raw/unvalidated telemetry overlay, battery status with provenance tooltips,
+  and expandable Diagnostics drawer.
   `opendory-pilot-qt` is retained as a compatibility alias and the earlier SDL
   interface remains available as `opendory-pilot-legacy`
   (`open-dory[video,piloting]`).
@@ -23,13 +24,17 @@ package publication are completed.
   time-base handling (`1/1000`), and `dory_sim_` filename prefixing for
   simulation. Local capture does not invoke onboard Dory camera or storage
   commands.
-- **Connection lifecycle and restricted recovery:** Persistent Pilot window on
+- **Connection lifecycle and recovery containment:** Persistent Pilot window on
   unavailable vehicles, startup/initialization failure, and established-session
   loss; explicit **Retry Connection (F5)**, **Cancel / Disconnect (F6)**, and
-  **Recovery: connect + disarm (F7)** actions; serialized teardown independent of
+  read-only **Observe Vehicle State (F7)** actions (zero HTTP control
+  acquisition or propulsion commands); serialized teardown independent of
   rendering; route-derived local IPv4 selection (`192.168.1.0/24`) with explicit
-  override and binding diagnostics; and disarm-only `initialize_recovery()` with
-  no movement, pitch, lighting, or normal control authority.
+  override and binding diagnostics; `INFO`-level heartbeat state transition
+  logging; fail-closed containment of `initialize_recovery()`,
+  `client.recovery.disarm()`, and `--recovery-only`; and hardened motor disarm
+  guards withholding redundant `COMMAND_LONG(400, param1=0)` unless the vehicle
+  is freshly observed armed.
 - **In-session movement profiles:** Fine Control (`120/120/60`) startup default
   with Y/M switching to Cruise (`400/400/200`) over a fixed runtime ceiling,
   requiring fresh neutral input before sensitivity increases and preserving
@@ -54,10 +59,17 @@ package publication are completed.
 - OpenDory is an independent, unofficial SDK; not affiliated with or endorsed by
   CHASING.
 - OpenDory is experimental software. During testing, thrusters remained engaged
-  following an application failure; normal-operation Windows hardware acceptance
-  does **not** establish physical stopping under communications loss, the
-  initiating cause of connection loss, physical recovery interoperability, or
-  HTTP grant exclusivity/release. See
+  during Wi-Fi loss and an earlier application failure. In subsequent testing,
+  disarmed `F7` recovery unexpectedly engaged physical thrusters while reporting
+  `"Protocol disarm confirmed."` Automatic connect-and-disarm recovery is now
+  **disabled** across all SDK, CLI, and UI entry points; containment alone does
+  not resolve the live-propulsion release gate. In one earlier termination test
+  (R5), thrusters stopped automatically after Pilot exited; and official
+  CHASING app fallback was demonstrated in earlier testing (R6). None of these
+  observations guarantee stopping or recovery, and the initiating cause of the
+  earlier connection loss and HTTP grant exclusivity/release remain unresolved.
+  Do not retrieve, handle, or disconnect the buoy-side tether on an actively
+  propelling Dory to stop it. See
   [operating limitations](docs/VALIDATION.md#operating-limitations).
 - Local cancellation, centered commands, protocol disarm ACKs, and application
   closure do not guarantee physical stopping or zero thrust.

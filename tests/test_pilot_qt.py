@@ -193,8 +193,8 @@ def test_connect_dialog_modes_and_settings_dialog(tmp_path):
     dlg.observe_radio.setChecked(True)
     assert dlg.selected_mode() == "udp_observe"
     assert not dlg.profile_combo.isEnabled()
-    dlg.recovery_radio.setChecked(True)
-    assert dlg.selected_mode() == "udp_recovery"
+    assert not dlg.recovery_radio.isEnabled()
+    assert not dlg.recovery_radio.isChecked()
     dlg.close()
 
     mdlg = MappingsDialog()
@@ -366,15 +366,16 @@ def test_observation_only_and_recovery_modes_mocked(tmp_path):
             app, lambda: coordinator.current_view.connection_state == "Not connected"
         )
 
-        # Restricted recovery: connects without video and executes single disarm.
-        assert coordinator.start_session("udp_recovery", bind_address="192.168.1.10")
-        _wait_until(
-            app,
-            lambda: coordinator.current_view.recovery_outcome != ""
-            and not coordinator.current_view.busy,
+        # Disabled recovery fails closed without creating a client or sending TX.
+        count_before = len(created)
+        assert (
+            coordinator.start_session("udp_recovery", bind_address="192.168.1.10")
+            is False
         )
-        assert created[-1]["authorize_connect"] is True
-        assert created[-1]["video"] is False
+        assert coordinator.start_recovery() is False
+        assert len(created) == count_before
+        assert coordinator.current_view.connection_state == "Not connected"
+        assert "disabled" in coordinator.current_view.status_message.lower()
         assert not coordinator.current_view.controls_enabled
         assert not coordinator.current_view.can_arm
     finally:
@@ -409,16 +410,16 @@ def test_namespace_mapping_never_overgrants():
         and not obs.authorize_led
     )
 
-    rec = _namespace_for_mode(
-        "udp_recovery",
-        "auto",
-        profile_name="fine",
-        input_source="keyboard",
-        controller_index=0,
-    )
-    assert rec.transport == "udp"
-    assert rec.authorize_connect and rec.authorize_control and rec.recovery_only
-    assert not rec.authorize_propulsion and not rec.authorize_led
+    from open_dory.exceptions import SessionStateError
+
+    with pytest.raises(SessionStateError, match="disabled"):
+        _namespace_for_mode(
+            "udp_recovery",
+            "auto",
+            profile_name="fine",
+            input_source="keyboard",
+            controller_index=0,
+        )
 
     man = _namespace_for_mode(
         "udp_manual",
@@ -460,7 +461,7 @@ def test_stale_video_and_failure_states_in_viewport(tmp_path):
     assert not viewport.stale_banner.isHidden()
     assert "STALE VIDEO" in viewport.stale_banner.text()
 
-    # Connection failed shows warning and recovery/retry controls.
+    # Connection failed shows warning and observation/retry controls.
     viewport.update_state(
         PilotViewState(
             connection_state="Connection failed",
@@ -468,13 +469,14 @@ def test_stale_video_and_failure_states_in_viewport(tmp_path):
             error_detail="route unavailable",
             can_connect=True,
             can_retry=True,
-            can_recover=True,
+            can_observe=True,
         )
     )
     assert not viewport.state_card.isHidden()
     assert "UNKNOWN" in viewport.state_card.warning.text()
     assert not viewport.state_card.retry_btn.isHidden()
-    assert not viewport.state_card.recovery_btn.isHidden()
+    assert not viewport.state_card.observe_btn.isHidden()
+    assert "Observe" in viewport.state_card.observe_btn.text()
     viewport.close()
 
 
@@ -1464,7 +1466,8 @@ def test_connect_dialog_loss_of_comms_warning_and_authorization():
         assert (
             "Thrusters may remain engaged if communications are lost." in warning_text
         )
-        assert "Recovery is experimental." in warning_text
+        assert "Automatic disarm recovery is disabled" in warning_text
+        assert "tether" in warning_text.lower()
         assert "independent means of intervention" in warning_text
         assert "WARNING" in dlg.manual_warning_title.text()
 
@@ -1484,11 +1487,10 @@ def test_connect_dialog_loss_of_comms_warning_and_authorization():
         assert not dlg.profile_combo.isEnabled()
         assert not dlg.telemetry_check.isEnabled()
 
-        # Recovery / disarm only also hides the manual-propulsion warning and
-        # keeps its authorization mode distinct.
-        dlg.recovery_radio.setChecked(True)
-        app.processEvents()
-        assert dlg.selected_mode() == "udp_recovery"
+        # Recovery / disarm only is disabled and cannot be selected.
+        assert not dlg.recovery_radio.isEnabled()
+        assert "disabled" in dlg.recovery_radio.text().lower()
+        assert dlg.selected_mode() == "udp_observe"
         assert dlg.manual_warning.isHidden()
         assert not dlg.profile_combo.isEnabled()
         assert not dlg.telemetry_check.isEnabled()
@@ -1506,3 +1508,139 @@ def test_connect_dialog_loss_of_comms_warning_and_authorization():
         assert dlg.selected_enhanced_telemetry() is True
     finally:
         dlg.close()
+
+
+def test_qt_cli_rejects_recovery_only():
+    with pytest.raises(SystemExit) as exc_info:
+        qt_app.main(["--recovery-only"])
+    assert exc_info.value.code != 0
+
+
+def test_observation_only_reconnect_and_state_card_stability(monkeypatch, tmp_path):
+    app = _qapp()
+    from dataclasses import replace
+
+    from PySide6.QtCore import QSettings, Qt
+
+    from open_dory import DoryClient
+    from open_dory.apps.pilot_qt import dialogs
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+
+    clients = []
+    call_kwargs = []
+
+    def mock_client(**kwargs):
+        call_kwargs.append(kwargs)
+        client = DoryClient(transport="memory", video=kwargs["video"])
+        if len(clients) == 1:
+            # Observation sees the vehicle reporting armed after comms loss.
+            connect = client.connect
+
+            def armed_connect():
+                connect()
+                client._peer.motor_armed = True
+
+            client.connect = armed_connect
+        clients.append(client)
+        return client
+
+    dialog_warnings = []
+
+    def accept_manual(self):
+        dialog_warnings.append(self.manual_warning.isHidden())
+        self.manual_radio.setChecked(True)
+        self.bind_edit.setText("192.168.1.25")
+        return dialogs.ConnectDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(dialogs.ConnectDialog, "exec", accept_manual)
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "obs_reconnect.ini"), QSettings.Format.IniFormat)
+    )
+    coord = SessionCoordinator(preferences=store, client_factory=mock_client)
+    window = qt_app.create_main_window(coord, preferences_store=store)
+    try:
+        window.show()
+        app.processEvents()
+
+        # 1. Start a manual session, arm, apply forward command, then drop link.
+        assert coord.start_session("udp_manual", bind_address="192.168.1.25")
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Ready/disarmed"
+            and coord.current_view.controls_enabled,
+        )
+        coord.request_arm()
+        _wait_until(app, lambda: coord.current_view.connection_state == "Armed")
+        coord._on_control_tick()
+        coord.input_state.key_press(Qt.Key.Key_W)
+        coord._on_control_tick()
+        assert coord.logic is not None and coord.logic.intent[0] > 0
+
+        clients[0]._fail("mock Wi-Fi loss")
+        _wait_until(
+            app, lambda: coord.current_view.connection_state == "Connection lost"
+        )
+        assert not coord.current_view.controls_enabled
+
+        # Repeated UI updates with identical card state must not churn layout.
+        card = window.viewport.state_card
+        ticked = replace(coord.current_view, battery_age=1.23)
+        card.update_state(coord.current_view)
+        assert card.update_state(ticked) is False
+
+        # 2. Reconnect read-only via Observe Vehicle State (F7) button.
+        _human_click(app, card.observe_btn, hold_seconds=0.12)
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Observing"
+            and coord.current_view.heartbeat_tuple == (128, 2, 4),
+        )
+        obs_view = coord.current_view
+        assert len(clients) == 2
+        assert call_kwargs[1]["authorize_connect"] is True
+        assert call_kwargs[1]["video"] is True
+        assert clients[1].status.initialization == "NOT_STARTED"
+        assert clients[1]._motor is None
+        assert not clients[1]._peer.motor_frames
+        assert not obs_view.controls_enabled
+        assert not obs_view.can_arm
+        assert obs_view.heartbeat_fresh is True
+        assert "(128, 2, 4)" in obs_view.status_message
+        assert "unknown from telemetry alone" in obs_view.status_message.lower()
+        assert "(128, 2, 4)" in window.viewport.overlay.hb_val.text()
+
+        # Disconnect cleanly back to Not connected.
+        _human_click(app, window.footer.cancel_btn, hold_seconds=0.12)
+        _wait_until(app, lambda: coord.current_view.connection_state == "Not connected")
+        assert clients[1].close_report.complete
+
+        # 3. Explicitly authorize a fresh manual session via Connect to Dory.
+        _human_click(app, card.connect_btn, hold_seconds=0.12)
+        _wait_until(
+            app,
+            lambda: coord.current_view.connection_state == "Ready/disarmed"
+            and coord.current_view.controls_enabled,
+        )
+        assert dialog_warnings == [False]
+        assert len(clients) == 3
+        view = coord.current_view
+        assert view.session_mode == "manual"
+        assert view.observed_armed is False
+        assert view.intent == (0.0, 0.0, 0.0)
+        assert view.last_rc == (0, 0, 0)
+        assert view.authority_generation == 1
+        assert view.movement_inhibited is True
+        assert view.commanded_pitch == 0.0
+        assert view.commanded_led is False
+        assert coord.logic is not None
+        assert coord.logic.motors is clients[2].motors
+        assert coord.input_state.build_sample(source="keyboard").axes == (0.0, 0.0, 0.0)
+
+        coord.request_arm()
+        _wait_until(app, lambda: coord.current_view.connection_state == "Armed")
+        assert coord.current_view.observed_armed is True
+    finally:
+        window.close()
+        coord.close()

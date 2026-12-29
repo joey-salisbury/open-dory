@@ -107,9 +107,11 @@ class MotorRuntime:
         self.phase = "DISARMED"
         self.observed: Optional[bool] = False
         self.observed_at = self.started
+        self.freshness: Optional[float] = None
         self.pending: Optional[str] = None
         self.sent_at: Optional[float] = None
         self.ack: Optional[int] = None
+        self.disarm_outcome: Optional[str] = None
         self.association_uncertain = False
         self.arm_attempted = False
         self.command_due: Optional[str] = None
@@ -122,6 +124,14 @@ class MotorRuntime:
         self.events: list[dict[str, Any]] = []
         self.continuous = False
 
+    def _observed_fresh(self) -> bool:
+        if self.observed is None:
+            return False
+        if self.freshness is None:
+            return True
+        age = self.clock() - self.observed_at
+        return 0.0 <= age <= self.freshness
+
     def _event(self, kind: str, **detail: Any) -> None:
         self.events.append(dict(at=self.clock(), kind=kind, **detail))
 
@@ -133,6 +143,7 @@ class MotorRuntime:
                 observed_armed=self.observed,
                 observed_at=self.observed_at,
                 command_acceptance=self.ack,
+                disarm_outcome=self.disarm_outcome,
                 association_uncertain=self.association_uncertain,
                 movement_inhibited=self.inhibited,
                 revoked=self.revoked,
@@ -147,7 +158,7 @@ class MotorRuntime:
             )
 
     def transition(self, armed: bool) -> None:
-        """Explicit operator request; uncertain arming still permits disarming."""
+        """Explicit operator request; never send disarm unless observed armed."""
         if type(armed) is not bool:
             raise ValueError("armed must be bool")
         with self.lock:
@@ -161,10 +172,69 @@ class MotorRuntime:
                 raise SessionStateError("arm requires confirmed disarmed state")
             if armed:
                 self.arm_attempted = True
-            if not armed and self.pending == "disarm":
-                raise SessionStateError("disarm already pending; no automatic retry")
-            if not armed and (self.pending is not None or self.phase == "UNCERTAIN"):
-                self.association_uncertain = True
+                self.disarm_outcome = None
+            else:
+                if self.pending == "disarm":
+                    raise SessionStateError(
+                        "disarm already pending; no automatic retry"
+                    )
+                if not self._observed_fresh():
+                    self._invalidate()
+                    self.pending = None
+                    self.command_due = None
+                    self.center_due = True
+                    self.phase = "UNCERTAIN"
+                    self.association_uncertain = True
+                    self.disarm_outcome = "refused_unknown_or_stale"
+                    self._event(
+                        "disarm_refused",
+                        reason="observed_state_unknown_or_stale",
+                    )
+                    raise SessionStateError(
+                        "disarm refused: observed vehicle arm state unknown or stale; "
+                        "physical state unknown"
+                    )
+                if self.observed is False:
+                    if self.phase == "DISARMED":
+                        self._invalidate()
+                        self.command_due = None
+                        self.center_due = True
+                        self.disarm_outcome = "already_observed_disarmed"
+                        self._event(
+                            "disarm_withheld",
+                            reason="already_observed_disarmed",
+                        )
+                        return
+                    if self.phase == "ARMING" and self.command_due == "arm":
+                        self._invalidate()
+                        self.pending = None
+                        self.command_due = None
+                        self.center_due = True
+                        self.phase = "DISARMED"
+                        self.disarm_outcome = "cancelled_unsent_arm"
+                        self._event(
+                            "disarm_withheld",
+                            reason="cancelled_unsent_arm",
+                        )
+                        return
+                    self._invalidate()
+                    self.pending = None
+                    self.command_due = None
+                    self.center_due = True
+                    self.phase = "UNCERTAIN"
+                    self.association_uncertain = True
+                    self.disarm_outcome = "refused_observed_disarmed_uncertain"
+                    self._event(
+                        "disarm_withheld",
+                        reason="observed_disarmed_in_uncertain_state",
+                    )
+                    raise SessionStateError(
+                        "disarm withheld: vehicle reports disarmed in uncertain "
+                        "state; physical state unknown"
+                    )
+                if self.pending is not None or self.phase == "UNCERTAIN":
+                    self.association_uncertain = True
+                self.disarm_outcome = "pending"
             self._invalidate()
             self.pending = "arm" if armed else "disarm"
             self.command_due = self.pending
@@ -261,6 +331,8 @@ class MotorRuntime:
         """Permanently terminate this run without cleanup actuation."""
         with self.lock:
             if not self.revoked:
+                if self.pending == "disarm":
+                    self.disarm_outcome = "unconfirmed_revoked"
                 self._invalidate()
                 self.revoked = True
                 self.reason = reason
@@ -289,6 +361,15 @@ class MotorRuntime:
                     return (0, 0, 0)
             if kind == "arm" and (self.pending != "arm" or self.phase != "ARMING"):
                 raise SessionStateError("arm reservation cancelled")
+            if kind == "disarm" and (
+                self.pending != "disarm"
+                or self.phase != "DISARMING"
+                or self.observed is not True
+                or not self._observed_fresh()
+            ):
+                raise SessionStateError(
+                    "disarm send refused: vehicle is not freshly observed armed"
+                )
             return axes
 
     def observe(self, name: str, fields: dict[str, Any], at: float) -> None:
@@ -319,6 +400,8 @@ class MotorRuntime:
                     association_uncertain=self.association_uncertain,
                 )
                 if self.ack != 0:
+                    if self.pending == "disarm":
+                        self.disarm_outcome = "rejected"
                     self.phase = "UNCERTAIN"
                     self._invalidate()
             if (
@@ -329,6 +412,8 @@ class MotorRuntime:
                 and self.observed == (self.pending == "arm")
                 and self.phase != "UNCERTAIN"
             ):
+                if self.pending == "disarm":
+                    self.disarm_outcome = "confirmed_disarmed"
                 self.phase = "ARMED" if self.observed else "DISARMED"
                 self._event("transition_complete", action=self.pending)
                 self.pending = None
@@ -353,6 +438,8 @@ class MotorRuntime:
                 and self.pending is not None
                 and now - self.sent_at >= self.policy.transition_timeout
             ):
+                if self.pending == "disarm":
+                    self.disarm_outcome = "unconfirmed_timeout"
                 self.phase = "UNCERTAIN"
                 self._invalidate()
                 self.sent_at = None
@@ -364,6 +451,19 @@ class MotorRuntime:
             axes = (0, 0, 0)
             if self.intent is not None and not self.inhibited and self.phase == "ARMED":
                 axes = self.intent[3]
+            if self.command_due == "disarm" and (
+                self.observed is not True or not self._observed_fresh()
+            ):
+                self.command_due = None
+                self.pending = None
+                self.association_uncertain = True
+                self.phase = "UNCERTAIN"
+                self.disarm_outcome = "withheld_not_observed_armed"
+                self._invalidate()
+                self._event(
+                    "disarm_withheld",
+                    reason="not_freshly_observed_armed_at_send",
+                )
             if self.command_due is not None:
                 # Send a center first on every transition, without delaying disarm
                 # behind an unacknowledgeable center or a full RC period.

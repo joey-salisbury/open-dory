@@ -125,6 +125,7 @@ class TransitionStatus:
     phase: str
     acknowledgement: Optional[int]
     association_uncertain: bool
+    disarm_outcome: Optional[str] = None
 
 
 @dataclass(frozen=True)

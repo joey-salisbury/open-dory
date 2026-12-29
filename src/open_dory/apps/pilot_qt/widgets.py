@@ -227,7 +227,7 @@ class FooterBar(QFrame):
     mappings_requested = Signal()
     retry_requested = Signal()
     cancel_requested = Signal()
-    recovery_requested = Signal()
+    observe_requested = Signal()
     diagnostics_toggled = Signal(bool)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
@@ -263,14 +263,14 @@ class FooterBar(QFrame):
         self.cancel_btn.clicked.connect(self.cancel_requested.emit)
         layout.addWidget(self.cancel_btn)
 
-        self.recovery_btn = QPushButton("Recovery (F7)")
-        self.recovery_btn.setObjectName("RecoveryButton")
-        self.recovery_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.recovery_btn.setToolTip(
-            "Restricted connect + single disarm request (cannot arm or move)."
+        self.observe_btn = QPushButton("Observe (F7)")
+        self.observe_btn.setObjectName("GhostButton")
+        self.observe_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.observe_btn.setToolTip(
+            "Observation-only reconnect (zero HTTP control acquisition or propulsion commands)."
         )
-        self.recovery_btn.clicked.connect(self.recovery_requested.emit)
-        layout.addWidget(self.recovery_btn)
+        self.observe_btn.clicked.connect(self.observe_requested.emit)
+        layout.addWidget(self.observe_btn)
 
         self.capture_error_btn = QPushButton("▲ Capture error")
         self.capture_error_btn.setObjectName("GhostButton")
@@ -314,13 +314,18 @@ class FooterBar(QFrame):
 
         self.retry_btn.setVisible(view.can_retry)
         self.cancel_btn.setVisible(view.can_cancel)
-        self.cancel_btn.setText(
-            "Cancel (F6)"
-            if view.connection_state
-            in ("Connecting", "Initializing", "Requesting telemetry")
-            else "Disconnect (F6)"
-        )
-        self.recovery_btn.setEnabled(view.can_recover)
+        if view.connection_state in (
+            "Connecting",
+            "Initializing",
+            "Requesting telemetry",
+        ) or (view.connection_state == "Recovery/disarm" and view.busy):
+            cancel_label = "Cancel (F6)"
+        elif view.connection_state == "Recovery/disarm":
+            cancel_label = "Close Recovery (F6)"
+        else:
+            cancel_label = "Disconnect (F6)"
+        self.cancel_btn.setText(cancel_label)
+        self.observe_btn.setEnabled(view.can_observe)
         self.capture_error_btn.setVisible(bool(view.recording_error))
 
 
@@ -366,7 +371,8 @@ class DiagnosticsDrawer(QFrame):
             init_txt += f" ({view.telemetry_init_detail})"
         lines = [
             f"state={view.connection_state}  session={view.session_mode}  "
-            f"phase={view.transition_phase}  observed_armed={view.observed_armed}  "
+            f"phase={view.transition_phase}  hb={view.heartbeat_tuple}  "
+            f"observed_armed={view.observed_armed}  "
             f"fresh={view.fresh}  revoked={view.revoked}  inhibited={view.movement_inhibited}",
             f"telemetry_init={init_txt}",
             f"observed_types={types_txt}",

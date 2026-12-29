@@ -143,27 +143,43 @@ def test_route_selection_changes_per_attempt_and_rejects_internet(monkeypatch):
     assert select_address("auto")[0] == "192.168.1.21"
 
 
-def test_recovery_attempt_never_creates_normal_authority_or_video():
+def test_recovery_attempt_fails_closed_without_creating_client():
     clients = []
 
     def create(**kwargs):
-        assert not kwargs["video"]
+        clients.append(kwargs)
+        raise AssertionError("disabled recovery must not create a client")
+
+    manager = connection(create)
+    assert manager.start(recovery=True) is False
+    assert not clients
+    assert not manager.busy
+    assert manager.state == "Not connected"
+    assert "disabled" in manager.error.lower()
+    assert "Observe Vehicle State (F7)" in manager.error
+
+
+def test_observation_only_connects_without_control_or_propulsion():
+    clients = []
+
+    def create(**kwargs):
         client = DoryClient(**kwargs)
-        connect = client.connect
-
-        def armed_connect():
-            connect()
-            client._peer.motor_armed = True
-
-        client.connect = armed_connect
         clients.append(client)
         return client
 
     manager = connection(create)
-    assert manager.start(recovery=True)
-    wait_for(lambda: not manager.busy)
-    assert manager.result["recovery"]["phase"] == "CONFIRMED_DISARMED"
-    assert manager.state == "Recovery/disarm"
-    assert clients[0]._motor is None
+    try:
+        assert manager.start(observation_only=True)
+        wait_for(lambda: manager.session_ready)
+        assert manager.state == "Observing"
+        assert manager.observation_only is True
+        assert clients[0].status.initialization == "NOT_STARTED"
+        assert clients[0]._motor is None
+        assert not clients[0]._peer.motor_frames
+    finally:
+        manager.close()
     assert clients[0].close_report.complete
-    assert len(clients[0]._peer.motor_frames) == 1
+
+
+def clients_closed(manager):
+    return manager.client is not None and manager.client.close_report.complete

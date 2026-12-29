@@ -157,17 +157,33 @@ def test_uncertain_arm_retains_explicit_disarm(outcome):
     clock.now += 2.1
     motor.tick(send)
     assert motor.phase == "UNCERTAIN" and motor.inhibited and not motor.revoked
-    motor.transition(False)
-    motor.tick(send)
-    motor.tick(send)
-    assert sends[-1][1] == "disarm"
-    # A late arm ACK could be this ACK; association remains explicitly uncertain.
-    ack(motor, clock)
-    hb(motor, clock, False)
-    state = motor.snapshot()
-    assert state["phase"] == "DISARMED"
-    assert state["association_uncertain"]
-    assert state["physical_outcome"] == "unavailable"
+    if outcome != "missing_state":
+        # Vehicle heartbeat reported armed (even if ACK was missing or rejected):
+        # explicit disarm still transmits.
+        motor.transition(False)
+        motor.tick(send)
+        motor.tick(send)
+        assert sends[-1][1] == "disarm"
+        ack(motor, clock)
+        hb(motor, clock, False)
+        state = motor.snapshot()
+        assert state["phase"] == "DISARMED"
+        assert state["disarm_outcome"] == "confirmed_disarmed"
+        assert state["association_uncertain"]
+        assert state["physical_outcome"] == "unavailable"
+    else:
+        # Vehicle never reported armed: disarm is withheld to avoid sending
+        # cmd=400, param1=0 to a vehicle reporting disarmed.
+        pre_count = len(sends)
+        with pytest.raises(SessionStateError, match="withheld"):
+            motor.transition(False)
+        motor.tick(send)
+        assert not any(kind == "disarm" for _, kind, _ in sends[pre_count:])
+        state = motor.snapshot()
+        assert state["phase"] == "UNCERTAIN"
+        assert state["disarm_outcome"] == "refused_observed_disarmed_uncertain"
+        assert state["association_uncertain"]
+        assert state["physical_outcome"] == "unavailable"
     with pytest.raises(SessionStateError):
         motor.transition(True)
 

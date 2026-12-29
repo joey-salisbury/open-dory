@@ -246,6 +246,7 @@ def test_ack_state_separation_and_no_caps(state_first):
 
 
 def test_uncertain_pending_arm_disarm_never_auto_rearms():
+    # Case 1: arm already sent, vehicle reports armed -> disarm transmits cleanly.
     r, now = runtime()
     token = r.acquire("test")
     r.submit_public(token, MovementIntent(0, 100, 100.25))
@@ -253,6 +254,7 @@ def test_uncertain_pending_arm_disarm_never_auto_rearms():
     r.tick(lambda kind, axes: axes)
     now[0] += 0.02
     r.tick(lambda kind, axes: axes)
+    r.observe("HEARTBEAT", {"base_mode": 128}, now[0])
     identifier = r.request_transition(False)
     assert r.request_transition(False) == identifier
     assert r.association_uncertain
@@ -262,9 +264,75 @@ def test_uncertain_pending_arm_disarm_never_auto_rearms():
     r.observe("COMMAND_ACK", {"command": 400, "result": 0}, now[0])
     r.observe("HEARTBEAT", {"base_mode": 0}, now[0])
     assert r.phase == "DISARMED"
+    assert r.disarm_outcome == "confirmed_disarmed"
     r.submit_public(token, MovementIntent(1, now[0], now[0] + 0.25))
     with pytest.raises(SessionStateError):
         r.request_transition(True)
+
+    # Case 2: arm already sent, vehicle still reports disarmed -> disarm withheld.
+    r2, now2 = runtime()
+    sent2 = []
+    t2 = r2.acquire("test")
+    r2.submit_public(t2, MovementIntent(0, 100, 100.25))
+    r2.request_transition(True)
+    r2.tick(lambda kind, axes: sent2.append(kind) or axes)
+    now2[0] += 0.02
+    r2.tick(lambda kind, axes: sent2.append(kind) or axes)
+    with pytest.raises(SessionStateError, match="withheld"):
+        r2.request_transition(False)
+    assert "disarm" not in sent2
+    assert r2.phase == "UNCERTAIN"
+    assert r2.association_uncertain
+    assert r2.disarm_outcome == "refused_observed_disarmed_uncertain"
+
+    # Case 3: arm NOT yet sent, vehicle reports disarmed -> cancels arm, zero cmd=400.
+    r3, now3 = runtime()
+    sent3 = []
+    t3 = r3.acquire("test")
+    r3.submit_public(t3, MovementIntent(0, 100, 100.25))
+    r3.request_transition(True)
+    r3.request_transition(False)
+    r3.tick(lambda kind, axes: sent3.append(kind) or axes)
+    assert "arm" not in sent3 and "disarm" not in sent3
+    assert r3.phase == "DISARMED"
+    assert r3.disarm_outcome == "cancelled_unsent_arm"
+
+
+def test_disarm_withheld_when_disarmed_or_unknown_or_stale():
+    r, now = runtime()
+    r.freshness = 1.0
+    sent = []
+    # Already observed disarmed: no disarm frame sent, explicit outcome recorded.
+    r.request_transition(False)
+    r.tick(lambda kind, axes: sent.append(kind) or axes)
+    assert "disarm" not in sent
+    assert r.disarm_outcome == "already_observed_disarmed"
+    # Stale heartbeat: refused explicitly.
+    now[0] += 2.0
+    with pytest.raises(SessionStateError, match="unknown or stale"):
+        r.request_transition(False)
+    assert r.disarm_outcome == "refused_unknown_or_stale"
+    assert r.phase == "UNCERTAIN"
+    # Armed vehicle transitions to disarmed between center RC and disarm tick:
+    # tick must withhold disarm instead of transmitting cmd=400, param1=0.
+    r2, now2 = runtime()
+    sent2 = []
+    t2 = r2.acquire("test")
+    r2.submit_public(t2, MovementIntent(0, 100, 100.25))
+    r2.request_transition(True)
+    r2.tick(lambda kind, axes: sent2.append(kind) or axes)
+    now2[0] += 0.02
+    r2.tick(lambda kind, axes: sent2.append(kind) or axes)
+    r2.observe("COMMAND_ACK", {"command": 400, "result": 0}, now2[0])
+    r2.observe("HEARTBEAT", {"base_mode": 128}, now2[0])
+    assert r2.phase == "ARMED"
+    r2.request_transition(False)
+    r2.tick(lambda kind, axes: sent2.append(kind) or axes)  # center RC
+    r2.observe("HEARTBEAT", {"base_mode": 0}, now2[0])
+    now2[0] += 0.02
+    r2.tick(lambda kind, axes: sent2.append(kind) or axes)
+    assert "disarm" not in sent2
+    assert r2.disarm_outcome == "withheld_not_observed_armed"
 
 
 def test_final_send_cancellation_and_pitch_adjust_once():

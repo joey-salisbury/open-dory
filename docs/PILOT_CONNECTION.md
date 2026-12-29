@@ -5,12 +5,23 @@ with `opendory-pilot-qt` retained as a compatibility alias. The earlier SDL
 application remains available as `opendory-pilot-legacy` (`open-dory[video,piloting]`)
 for troubleshooting and regression testing.
 
-> **Qualification status:** During testing, thrusters remained engaged following
-> an application failure. Recovery interoperability (`initialize_recovery()` and
-> **Recovery (F7)**) is **not physically validated**, HTTP control-grant
-> exclusivity and remote ownership release remain unestablished, and the
-> initiating cause of connection loss remains unresolved. See
-> [operating limitations](VALIDATION.md#operating-limitations).
+> **Qualification status — automatic recovery disabled:** During testing,
+> thrusters remained engaged when Wi-Fi was disconnected during armed operation
+> and following an earlier application failure. In subsequent physical testing
+> after Wi-Fi loss while **disarmed**, restricted recovery
+> (`initialize_recovery()` / `F7`) unexpectedly engaged the physical thrusters
+> while reporting **"Protocol disarm confirmed."** That critical finding
+> supersedes earlier single-scenario R4 recovery acceptance. Automatic
+> connect-and-disarm recovery is now **disabled** and fails closed across the
+> SDK, Qt Pilot, legacy Pilot, `--recovery-only` CLI flag, and `F7` shortcut;
+> `F7` performs read-only **Observe Vehicle State** with no HTTP control
+> acquisition or outbound propulsion commands. Containment alone does not
+> resolve the live-propulsion release gate. In a separate earlier test (R5),
+> thrusters stopped automatically after Pilot termination without claiming
+> universal crash-stop behavior; official CHASING app fallback was
+> demonstrated in earlier testing (R6). HTTP control-grant exclusivity, remote
+> ownership release, and the initiating cause of connection loss remain
+> unresolved. See [operating limitations](VALIDATION.md#operating-limitations).
 
 ## Starting and authorizing a session
 
@@ -30,8 +41,8 @@ and click **Authorize & Connect**:
 | Mode | Capabilities |
 |---|---|
 | **Manual piloting** | Video, telemetry, movement, pitch, and lighting; starts disarmed |
-| **Observation only** | Live video and raw telemetry; all control actions disabled |
-| **Recovery / disarm only** | One bounded disarm request; no video, movement, pitch, or lighting |
+| **Observation only** | Live video and raw telemetry; all control actions disabled (no HTTP or propulsion commands) |
+| **Recovery / disarm only** | **Disabled** — fails closed pending safety validation |
 
 Expand **Advanced** in the dialog to override the local bind address or toggle
 enhanced telemetry initialization for manual piloting. UDP authorizations, armed
@@ -43,7 +54,8 @@ state are never saved or restored between sessions.
 When launching with explicit `--transport udp`, supply the matching flags:
 
 - **Observation only:** `--authorize-connect`
-- **Recovery / disarm only:** `--authorize-connect --authorize-control --recovery-only`
+- **Recovery / disarm only:** `--recovery-only` is **disabled** and exits
+  non-zero before opening sockets or launching the GUI
 - **Manual piloting:** `--authorize-connect --authorize-control --authorize-propulsion`
   (add `--authorize-led` to enable lighting commands)
 
@@ -59,13 +71,25 @@ background worker outside the GUI/SDL event loop.
 
 | Action | Shortcut | Behavior |
 |---|---|---|
-| **Retry Connection** | `F5` | Start one new explicit session after prior teardown finishes; retrying after a recovery session starts a new normal manual session |
-| **Cancel / Disconnect** | `F6` | Cancel an in-flight attempt, or disconnect a healthy session (attempting bounded normal disarm when healthy) |
-| **Recovery: connect + disarm** | `F7` | Start a restricted disarm-only recovery session using the current bind address |
+| **Retry Connection** | `F5` | Start one new explicit session after prior teardown finishes; does not silently escalate observation into manual piloting |
+| **Cancel / Disconnect** | `F6` | Cancel an in-flight attempt or disconnect a healthy session (attempting bounded normal disarm only when freshly observed armed) |
+| **Observe Vehicle State** | `F7` | Start a read-only observation reconnect using the current bind address (zero HTTP control acquisition, zero propulsion commands) |
 
 Key lifecycle states include `Not connected`, `Connecting`, `Initializing`,
 `Requesting telemetry`, `Observing`, `Ready/disarmed`, `Armed`, `Connection lost`,
-`Recovery/disarm`, and `Connection failed`.
+and `Connection failed`.
+
+- **Observation-only reconnection (`F7`):** Reconnects without acquiring HTTP
+  control or sending outbound MAVLink commands. Displays the fresh raw
+  heartbeat tuple `(base_mode, custom_mode, system_status)`, heartbeat age, and
+  freshness while explicitly stating that **physical thruster state is unknown
+  from telemetry alone**. Normal piloting controls remain disabled until the
+  operator explicitly authorizes a fresh normal session that passes the tested
+  disarmed initialization checks `(0, 2, 4)`.
+- **No automatic disarm recovery:** Any call to `initialize_recovery()`,
+  `client.recovery.disarm()`, `PilotConnection.start(recovery=True)`,
+  `SessionCoordinator.start_recovery()`, or `--recovery-only` fails closed
+  without opening sockets or transmitting frames.
 
 - Unavailable or stale vehicle state is never displayed as confirmed disarmed.
 - If video stops updating for more than 3 seconds or a session fails, retained
@@ -128,47 +152,44 @@ If a connection attempt fails or drops:
    initialization expects a fresh disarmed heartbeat (`base_mode == 0`,
    `custom_mode == 2`, `system_status == 4`).
 
-## Disarm-only recovery API (SDK)
+## Restricted recovery API (disabled)
 
-Applications can request a restricted disarm-only session using a new
-`DoryClient`:
+`DoryClient.initialize_recovery()` and `client.recovery.disarm()` are
+**disabled** and unconditionally raise `SessionStateError` before any HTTP
+control acquisition or MAVLink transmission. Defense-in-depth guards in the
+client transport also reject `recovery_disarm` frames.
 
-```python
-client.connect()
-client.initialize_recovery(authorize_disarm=True, readiness_timeout=5.0)
-status = client.recovery.disarm(timeout=3.0)
-```
+To inspect vehicle state after communications loss without sending
+propulsion-affecting commands, use observation-only `client.connect()` and
+inspect `client.telemetry.heartbeat` (`base_mode`, `custom_mode`,
+`system_status`, `age`, and `fresh`). Any future pre-initialization disarm
+mechanism requires separate safety validation before being enabled.
 
-`initialize_recovery()` requires a valid native session, a fresh heartbeat from
-the expected endpoint/identity with supported state (`base_mode` `0` or `128`,
-`custom_mode == 2`, `system_status == 4`), and the existing bounded HTTP grant.
-It does not run the normal version/warm-up sequence or create a motor runtime.
-
-- Recovery sends no normal RC stream and grants no movement authority. Arm,
-  movement, pitch, lighting, and read/configuration calls raise
-  `SessionStateError`.
-- `client.recovery.disarm()` sends at most one disarm request per session with
-  no automatic retry. `CONFIRMED_DISARMED` requires an accepted `COMMAND_ACK`
-  (command `400`, result `0`) followed by a fresh disarmed heartbeat
-  (`base_mode == 0`).
-- Rejection, timeout, or connection loss leaves the outcome unconfirmed and the
-  physical state unknown.
-- Close the recovery client and start a new normal session before piloting.
-  Recovery never promotes itself to normal authority or arms the vehicle.
+Normal `client.motors.disarm()` and shutdown disarm paths withhold
+`COMMAND_LONG(400, param1=0)` unless the vehicle is freshly observed armed, and
+explicitly distinguish `already_disarmed`, `cancelled_unsent_arm`, `refused`
+(unknown, stale, or uncertain state), `unconfirmed`, `session_unavailable`, and
+`confirmed_disarmed` in `TransitionStatus.disarm_outcome` and shutdown reports.
+Withholding a disarm command does **not** establish physical stopping.
 
 ## Limitations and safety qualifications
 
 See [operating limitations](VALIDATION.md#operating-limitations) for the
 authoritative summary. Key session-level qualifications:
 
-- **Physical recovery is unvalidated:** Neither `Recovery (F7)` nor
-  `initialize_recovery()` has been physically validated on hardware. Do not rely
-  exclusively on either OpenDory or the official CHASING application as an
-  emergency stopping mechanism.
+- **Automatic recovery is disabled:** Disarmed `F7` recovery unexpectedly
+  engaged physical thrusters while reporting `"Protocol disarm confirmed."`
+  Neither OpenDory nor the official CHASING application should be relied upon
+  exclusively as an emergency stopping mechanism.
+- **No tether-disconnect emergency procedure:** Do not retrieve, handle, or
+  disconnect the buoy-side tether on an actively propelling Dory to stop it.
+  Wet electrical disconnection suitability is unverified, and handling a
+  propelling vehicle is hazardous.
 - **Disarm and cleanup are not physical stopping:** Protocol disarm ACKs,
-  `CONFIRMED_DISARMED`, centered commands, and local closure do not prove zero
-  thrust or physical cessation; a prior successful official-app intervention
-  does not guarantee future recovery.
+  `CONFIRMED_DISARMED`, `already_disarmed`, centered commands, and local closure
+  do not prove zero thrust or physical cessation. Although thrusters
+  automatically stopped in one Pilot termination test (R5), that single
+  observation does not establish universal crash-stop behavior.
 - **Ownership is unestablished:** HTTP grant exclusivity, remote ownership
   release, and competing-controller behavior remain unresolved. No force
   takeover, ownership renewal, or calibration is implemented.

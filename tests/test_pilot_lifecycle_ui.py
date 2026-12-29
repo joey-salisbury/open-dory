@@ -192,4 +192,12 @@ def test_repeated_cancel_does_not_skip_healthy_shutdown():
     manager.cancel()
     manager.close()
     assert not manager.busy
-    assert manager.result["shutdown"]["outcome"] == "confirmed_disarmed"
+    assert manager.result["shutdown"]["outcome"] == "already_disarmed"
+    assert manager.result["shutdown"]["command_sent"] is False
+    assert manager.result["shutdown"]["physical_state"] == "unknown"
+
+
+def test_legacy_cli_rejects_recovery_only():
+    with pytest.raises(SystemExit) as exc_info:
+        app.main(["--recovery-only"])
+    assert exc_info.value.code != 0

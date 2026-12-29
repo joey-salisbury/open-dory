@@ -6,16 +6,21 @@ Applications should use public APIs and must not add competing transport writers
 
 ## Lifecycle and initialization
 
-> **Safety limitation:** OpenDory is experimental software; thrusters may remain
-> engaged if communications are lost, the application closes, or a failure
-> occurs. Protocol disarm ACKs and `close()` do not confirm physical stopping,
-> and restricted recovery is not physically validated. See
+> **Safety limitation:** OpenDory is experimental software; thrusters remained
+> engaged during Wi-Fi loss and an earlier application failure. In subsequent
+> testing, restricted connect-and-disarm recovery (`initialize_recovery()` /
+> `F7`) unexpectedly engaged the physical thrusters on a disarmed vehicle while
+> reporting `"Protocol disarm confirmed."` Automatic recovery is **disabled**
+> and fails closed pending safety validation. Protocol disarm ACKs and `close()`
+> do not confirm physical stopping. Although automatic stopping was observed
+> once after application termination, neither stopping nor recovery is
+> guaranteed. Do not retrieve, handle, or disconnect the buoy-side tether on an
+> actively propelling Dory to stop it. See
 > [operating limitations](VALIDATION.md#operating-limitations).
 
-For an explicit disarm-only session, see [restricted recovery](PILOT_CONNECTION.md).
-`initialize_recovery(authorize_disarm=True)` is separate from normal readiness;
-`client.recovery.disarm()` requests once with bounded protocol confirmation.
-It never grants motor authority or enables arm, movement, pitch or lighting.
+`initialize_recovery()` and `client.recovery.disarm()` are disabled and raise
+`SessionStateError` before any HTTP control acquisition or MAVLink transmission.
+See [Pilot connection and observation](PILOT_CONNECTION.md).
 `connection_details` distinguishes requested/native/MAVLink bindings; video remains
 SDP-wildcard rather than interface-restricted.
 
@@ -100,8 +105,13 @@ the defaults are surge/heave ±60 and yaw ±40 RC command units.
 - `transfer_authority`, `preempt_authority`, `release_authority` explicitly cancel
   or hand off local authority. Old generation tokens cannot affect a new owner.
   New owners require fresh neutral; there is no automatic restoration.
-- `disarm()` explicitly requests a state transition; inspect its outcome before
-  treating it as successful. `close()` alone is not disarm.
+- `disarm()` withholds `COMMAND_LONG(400, param1=0)` unless the vehicle is
+  freshly observed armed. If already observed disarmed, it cancels local motion
+  without transmitting disarm and records `disarm_outcome="already_observed_disarmed"`.
+  If the vehicle state is unknown, stale, or uncertain while reporting disarmed,
+  it raises `SessionStateError` and records the refusal reason. Inspect
+  `motors.status.transition.disarm_outcome`; withholding a command never proves
+  physical stopping. `close()` alone is not disarm.
 
 Configure version/parameters/rich telemetry before selecting motors: blocking
 request operations are excluded afterward. Video/status/telemetry remain usable.
