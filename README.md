@@ -5,6 +5,8 @@ Use the included **graphical reference pilot** for live video and supervised
 keyboard/gamepad control, or build your own application. Not affiliated with or
 endorsed by CHASING.
 
+![OpenDory Pilot displaying live underwater video, vehicle telemetry, and local media capture controls during testing with a CHASING DORY.](docs/assets/pilot-hardware.png)
+
 ## Pilot your Dory
 
 ### 1. Install before joining the Dory Wi-Fi
@@ -130,13 +132,6 @@ Escape disarms without closing the window.
 Normal window exit also requests disarm and waits for confirmation; an unconfirmed
 disarm requires operator intervention. Focus/input loss cancels local movement;
 center controls before recovery. LED toggling while armed is not fully validated.
-
-<!-- Reserved for an authentic operator-supplied screenshot of the desktop
-reference pilot (e.g. docs/assets/pilot-hardware.png). Add only a reviewed real
-capture and clearly label hardware versus synthetic video. Do not substitute
-synthetic footage or mockups to represent physical hardware operation. -->
-
-**Reference-pilot screenshot:** space reserved for an authentic operator capture.
 
 ## No hardware? Try simulation
 
