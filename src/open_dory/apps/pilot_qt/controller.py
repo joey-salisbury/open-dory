@@ -331,87 +331,13 @@ def _observed_telemetry_types(
     return tuple(sorted(found))
 
 
-def _initialize_with_telemetry(
+def _configure_telemetry_best_effort(
     client: DoryClient,
-    config: ControlConfig,
     *,
-    authorize_led: bool,
     enhanced_telemetry: bool,
-    connection: Optional[PilotConnection] = None,
+    connection: Optional[PilotConnection],
 ) -> None:
-    """Progressive init: observe first, acquire control explicitly, start motors.
-
-    On physical UDP sessions, if the vehicle reports a non-disarmed state or
-    explicit control acquisition is denied/ambiguous, preserves read-only
-    observation (video and telemetry stay active) without sending propulsion
-    commands or retrying acquisition. Substantive connection, authorization,
-    and session-state errors always propagate.
-    """
-    client.connect()
-    if (
-        connection is not None
-        and not getattr(client, "_simulated", False)
-        and getattr(client, "readiness", None) is not None
-        and hasattr(client, "acquire_control")
-    ):
-        connection.state = "Observing"
-        stop_event = getattr(connection, "stop", None)
-        # Wait briefly for a fresh heartbeat before attempting HTTP acquisition
-        # so an already-armed physical vehicle stays observation-only without
-        # triggering HTTP control acquisition or tearing down video/telemetry.
-        deadline = time.monotonic() + 5.0
-        hb_tuple: Optional[tuple[int, int, int]] = None
-        while time.monotonic() < deadline and (
-            stop_event is None or not stop_event.is_set()
-        ):
-            readiness = getattr(client, "readiness", None)
-            if readiness is not None and readiness.heartbeat_fresh:
-                hb_tuple = readiness.heartbeat_tuple
-                break
-            if client.status.state != "CONNECTED":
-                break
-            if stop_event is not None:
-                stop_event.wait(0.05)
-            else:
-                time.sleep(0.05)
-        if hb_tuple is not None and hb_tuple != (0, 2, 4):
-            reason = (
-                f"Vehicle reports {hb_tuple} — armed-state control reacquisition "
-                "is unavailable on physical UDP sessions. Observing read-only; "
-                "no HTTP acquisition or propulsion commands sent."
-            )
-            connection.observation_only = True
-            connection.control_inhibited_reason = reason
-            connection.result["acquisition"] = {
-                "outcome": "not_attempted",
-                "reason": reason,
-            }
-            return
-        if hasattr(client, "acquire_control") and hb_tuple == (0, 2, 4):
-            acq = client.acquire_control(authorize_control=True)
-            connection.result["acquisition"] = {
-                "outcome": acq.outcome,
-                "reason": acq.reason,
-                "remote_ownership": acq.remote_ownership,
-            }
-            if acq.outcome != "granted":
-                if acq.outcome == "denied":
-                    reason = (
-                        "Control acquisition explicitly denied — observing read-only "
-                        "(no automatic retry; remote ownership unknown). "
-                        "Physical thruster state is unknown from telemetry alone."
-                    )
-                else:
-                    reason = (
-                        "Control ownership ambiguous — control inhibited, observing "
-                        "read-only (no automatic retry; remote ownership unknown). "
-                        "Physical thruster state is unknown from telemetry alone."
-                    )
-                connection.observation_only = True
-                connection.control_inhibited_reason = reason
-                return
-            connection.state = "Initializing"
-    client.initialize_control(authorize_control=True, authorize_led=authorize_led)
+    """Optionally request rich telemetry without blocking control readiness."""
     if enhanced_telemetry:
         if connection is not None:
             connection.state = "Requesting telemetry"
@@ -461,6 +387,137 @@ def _initialize_with_telemetry(
             "status": "skipped",
             "detail": "Disabled by preference",
         }
+
+
+def _resume_after_disarm(
+    client: DoryClient,
+    config: ControlConfig,
+    *,
+    authorize_led: bool,
+    enhanced_telemetry: bool,
+    timing_policy: Optional[Any] = None,
+    connection: Optional[PilotConnection] = None,
+) -> None:
+    """Finish normal disarmed initialization after confirmed manual disarm."""
+    init_started = time.monotonic()
+    client.resume_disarmed_initialization(
+        authorize_led=authorize_led,
+        timing_policy=timing_policy,
+    )
+    _configure_telemetry_best_effort(
+        client, enhanced_telemetry=enhanced_telemetry, connection=connection
+    )
+    if connection is not None:
+        connection.result["initialization_seconds"] = round(
+            time.monotonic() - init_started, 3
+        )
+        if timing_policy is not None:
+            connection.result["timing_policy"] = timing_policy.mode
+    client.motors.start(config, authorize_propulsion=True)
+
+
+def _initialize_with_telemetry(
+    client: DoryClient,
+    config: ControlConfig,
+    *,
+    authorize_led: bool,
+    enhanced_telemetry: bool,
+    timing_policy: Optional[Any] = None,
+    connection: Optional[PilotConnection] = None,
+) -> None:
+    """Progressive init: observe first, acquire control explicitly, attach/start.
+
+    When a physical UDP vehicle reports a fresh supported armed heartbeat
+    ``(128, 2, 4)``, acquires HTTP control and attaches in armed-inhibited mode
+    (zero periodic ``RC_CHANNELS_OVERRIDE``; movement, pitch, lighting, and
+    arming inhibited; explicit manual disarm enabled). When HTTP acquisition is
+    denied or ambiguous, preserves read-only observation without retrying.
+    """
+    init_started = time.monotonic()
+    client.connect()
+    if (
+        connection is not None
+        and not getattr(client, "_simulated", False)
+        and getattr(client, "readiness", None) is not None
+        and hasattr(client, "acquire_control")
+    ):
+        connection.state = "Observing"
+        stop_event = getattr(connection, "stop", None)
+        deadline = time.monotonic() + 5.0
+        hb_tuple: Optional[tuple[int, int, int]] = None
+        while time.monotonic() < deadline and (
+            stop_event is None or not stop_event.is_set()
+        ):
+            readiness = getattr(client, "readiness", None)
+            if readiness is not None and readiness.heartbeat_fresh:
+                hb_tuple = readiness.heartbeat_tuple
+                break
+            if client.status.state != "CONNECTED":
+                break
+            if stop_event is not None:
+                stop_event.wait(0.05)
+            else:
+                time.sleep(0.05)
+        if hb_tuple is not None and hb_tuple not in ((0, 2, 4), (128, 2, 4)):
+            reason = (
+                f"Vehicle reports unsupported state {hb_tuple}. Observing read-only; "
+                "no HTTP acquisition or propulsion commands sent."
+            )
+            connection.observation_only = True
+            connection.control_inhibited_reason = reason
+            connection.result["acquisition"] = {
+                "outcome": "not_attempted",
+                "reason": reason,
+            }
+            return
+        if hb_tuple in ((0, 2, 4), (128, 2, 4)):
+            acq = client.acquire_control(authorize_control=True)
+            connection.result["acquisition"] = {
+                "outcome": acq.outcome,
+                "reason": acq.reason,
+                "remote_ownership": acq.remote_ownership,
+            }
+            if acq.outcome != "granted":
+                if acq.outcome == "denied":
+                    reason = (
+                        "Control acquisition explicitly denied — observing read-only "
+                        "(no automatic retry; remote ownership unknown). "
+                        "Physical thruster state is unknown from telemetry alone."
+                    )
+                else:
+                    reason = (
+                        "Control ownership ambiguous — control inhibited, observing "
+                        "read-only (no automatic retry; remote ownership unknown). "
+                        "Physical thruster state is unknown from telemetry alone."
+                    )
+                connection.observation_only = True
+                connection.control_inhibited_reason = reason
+                return
+            if hb_tuple == (128, 2, 4) and hasattr(client, "attach_armed_inhibited"):
+                client.attach_armed_inhibited(config, authorize_propulsion=True)
+                connection.armed_inhibited = True
+                connection.result["initialization_seconds"] = round(
+                    time.monotonic() - init_started, 3
+                )
+                return
+            connection.state = "Initializing"
+    if timing_policy is not None:
+        client.initialize_control(
+            authorize_control=True,
+            authorize_led=authorize_led,
+            timing_policy=timing_policy,
+        )
+    else:
+        client.initialize_control(authorize_control=True, authorize_led=authorize_led)
+    _configure_telemetry_best_effort(
+        client, enhanced_telemetry=enhanced_telemetry, connection=connection
+    )
+    if connection is not None:
+        connection.result["initialization_seconds"] = round(
+            time.monotonic() - init_started, 3
+        )
+        if timing_policy is not None:
+            connection.result["timing_policy"] = timing_policy.mode
     client.motors.start(config, authorize_propulsion=True)
 
 
@@ -522,6 +579,8 @@ class SessionCoordinator(QObject):
         self._logic: Optional[PilotLogic] = None
         self._logic_client: Any = None
         self._previous_actions = (False, False, False)
+        self._prev_inhibited_disarm = False
+        self._prev_inhibited_start = False
         self._last_health = 0.0
         self._closed = False
         self._last_gamepad_poll: Optional[GamepadPoll] = None
@@ -709,6 +768,17 @@ class SessionCoordinator(QObject):
             if enhanced_telemetry is None
             else bool(enhanced_telemetry)
         )
+        timing_policy = None
+        if (
+            mode != "simulation"
+            and self._cli_args is not None
+            and getattr(self._cli_args, "timing_policy", "legacy") == "candidate"
+        ):
+            from open_dory.status import InitializationTimingPolicy
+
+            timing_policy = InitializationTimingPolicy.evidence_based_candidate(
+                simulated=False
+            )
         conn_holder: list[PilotConnection] = []
 
         def init_fn(
@@ -722,6 +792,19 @@ class SessionCoordinator(QObject):
                 config,
                 authorize_led=authorize_led,
                 enhanced_telemetry=use_telemetry,
+                timing_policy=timing_policy,
+                connection=conn_holder[0] if conn_holder else None,
+            )
+
+        def resume_fn(
+            client: DoryClient, config: ControlConfig, *, authorize_led: bool
+        ) -> None:
+            _resume_after_disarm(
+                client,
+                config,
+                authorize_led=authorize_led,
+                enhanced_telemetry=use_telemetry,
+                timing_policy=timing_policy,
                 connection=conn_holder[0] if conn_holder else None,
             )
 
@@ -731,6 +814,7 @@ class SessionCoordinator(QObject):
             self._client_factory,
             init_fn,
             self._video_factory,
+            resume_after_disarm=resume_fn,
         )
         conn_holder.append(connection)
         self._connection = connection
@@ -1057,13 +1141,23 @@ class SessionCoordinator(QObject):
 
     def request_disarm(self) -> None:
         """Explicit priority disarm request from the UI button."""
+        conn = self._connection
+        if conn is None:
+            return
+        if getattr(conn, "armed_inhibited", False) and conn.client is not None:
+            try:
+                conn.client.motors.disarm()
+            except (ConnectionLostError, SessionStateError) as exc:
+                conn.fail(str(exc))
+            self._emit_view_state()
+            return
         logic = self._logic
-        if logic is None or self._connection is None:
+        if logic is None:
             return
         try:
             logic.disarm()
         except (ConnectionLostError, SessionStateError) as exc:
-            self._connection.fail(str(exc))
+            conn.fail(str(exc))
             self._logic = None
         self._emit_view_state()
 
@@ -1174,11 +1268,28 @@ class SessionCoordinator(QObject):
         client, video = conn.client, conn.video
         is_manual = not conn.observation_only and not conn.recovery
         if (
+            getattr(conn, "armed_inhibited", False)
+            and conn.session_ready
+            and client is not None
+            and client.status.state == "CONNECTED"
+        ):
+            # In armed-inhibited state, never instantiate PilotLogic or submit
+            # movement/pitch/LED/arm commands; honor only explicit disarm inputs.
+            self._logic = None
+            if (
+                sample.disarm and not getattr(self, "_prev_inhibited_disarm", False)
+            ) or (sample.start and not getattr(self, "_prev_inhibited_start", False)):
+                self.request_disarm()
+            self._prev_inhibited_disarm = sample.disarm
+            self._prev_inhibited_start = sample.start
+        elif (
             is_manual
             and conn.session_ready
             and client is not None
             and client.status.state == "CONNECTED"
         ):
+            self._prev_inhibited_disarm = False
+            self._prev_inhibited_start = False
             if self._logic_client is not client:
                 self._logic = PilotLogic(client.motors, self.profile)
                 self._logic_client = client
@@ -1192,6 +1303,8 @@ class SessionCoordinator(QObject):
                 if conn.session_ready and client.status.state == "CONNECTED":
                     raise
         else:
+            self._prev_inhibited_disarm = False
+            self._prev_inhibited_start = False
             self._logic = None
 
         if video is not None:
@@ -1435,6 +1548,103 @@ class SessionCoordinator(QObject):
             cap_path,
         ) = self._recording_snapshot()
         capture_avail = video is not None and not video_stale
+
+        if (
+            getattr(conn, "armed_inhibited", False)
+            and client is not None
+            and conn.session_ready
+        ):
+            mstat = client.motors.status
+            phase = str(mstat.transition.phase)
+            can_disarm = mstat.fresh and not mstat.revoked and phase != "DISARMING"
+            status_msg = (
+                "Disarm requested — waiting for sustained heartbeat confirmation "
+                "(not independent physical-stop proof)."
+                if phase == "DISARMING"
+                else (
+                    "Reconnected to armed vehicle — controls inhibited. "
+                    "Press DISARM (B / Esc) to disarm."
+                )
+            )
+            return PilotViewState(
+                connection_state=conn.state,
+                session_mode=session_mode,
+                simulated=bool(mstat.simulated),
+                status_message=status_msg,
+                error_detail=conn.error,
+                can_connect=False,
+                can_retry=False,
+                can_cancel=True,
+                can_observe=False,
+                can_recover=False,
+                acquisition_outcome=acquisition_outcome,
+                acquisition_reason=acquisition_reason,
+                has_attempted=self._has_attempted,
+                armed_reacquisition_available=True,
+                can_arm=False,
+                can_disarm=can_disarm,
+                can_control_lights=False,
+                can_switch_mode=False,
+                can_reset_pitch=False,
+                controls_enabled=True,
+                observed_armed=mstat.observed_armed,
+                observed_age=float(mstat.observed_age),
+                heartbeat_tuple=heartbeat_tuple,
+                heartbeat_age=heartbeat_age,
+                heartbeat_fresh=heartbeat_fresh,
+                transition_phase=phase,
+                fresh=bool(mstat.fresh),
+                revoked=bool(mstat.revoked),
+                movement_inhibited=True,
+                battery_remaining=battery_remaining,
+                battery_voltage_mv=battery_voltage_mv,
+                battery_age=battery_age,
+                battery_fresh=battery_fresh,
+                battery_source=battery_source,
+                battery_invalid_fields=battery_invalid,
+                telemetry_init_status=telemetry_init_status,
+                telemetry_init_detail=telemetry_init_detail,
+                observed_telemetry_types=observed_types,
+                messages_received=messages_received,
+                messages_dropped=messages_dropped,
+                parse_errors=parse_errors,
+                pressure_abs=pressure_abs,
+                pressure_age=pressure_age,
+                pressure_fresh=pressure_fresh,
+                attitude_raw=attitude_raw,
+                attitude_age=attitude_age,
+                attitude_fresh=attitude_fresh,
+                heading_raw=heading_raw,
+                video_age=video_age,
+                video_stale=video_stale,
+                video_error=video_error,
+                video_frames=video_frames,
+                video_dropped=video_dropped,
+                video_decode_errors=video_decode_errors,
+                controller_source=self._input_source,
+                controller_name=ctrl_name,
+                controller_connected=ctrl_connected,
+                controller_warning=self._controller_warning,
+                binding=dict(conn.binding),
+                shutdown_outcome=shutdown_outcome,
+                recovery_outcome=recovery_outcome,
+                log_file=self._log_file,
+                cleanup_blocked=blocked,
+                cleanup_errors=tuple(conn.cleanup_errors),
+                pitch_max_rc=self.profile.control.pitch_delta,
+                pitch_rate=self.profile.pitch_rate,
+                launch_profile=self.profile.name,
+                busy=busy,
+                unconfirmed_disarm=unconfirmed_disarm,
+                capture_available=capture_avail,
+                recording_active=rec_active,
+                recording_elapsed=rec_elapsed,
+                recording_dropped=rec_dropped,
+                recording_error=rec_err,
+                recording_path=rec_path,
+                last_capture_summary=cap_summary,
+                last_capture_path=cap_path,
+            )
 
         if logic is not None and client is not None and conn.session_ready:
             mstat = logic.motors.status

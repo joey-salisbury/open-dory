@@ -289,9 +289,7 @@ class DoryClient:
                 hb_age = max(0.0, now - hb.received_at)
                 hb_fresh = self._state == "CONNECTED" and hb_age <= self._freshness
             armed_inhibited_eligible = (
-                self._simulated
-                and self._transport is None
-                and self._state == "CONNECTED"
+                self._state == "CONNECTED"
                 and hb_fresh
                 and hb_tuple == (128, 2, 4)
                 and self._acquisition == "granted"
@@ -477,7 +475,13 @@ class DoryClient:
                 and (message.system_id, message.component_id) != (1, 1)
                 and message.msg_name == "HEARTBEAT"
                 and self._initialization
-                in ("INITIALIZING", "READY", "RECOVERY_INITIALIZING", "RECOVERY_READY")
+                in (
+                    "INITIALIZING",
+                    "READY",
+                    "ARMED_INHIBITED",
+                    "RECOVERY_INITIALIZING",
+                    "RECOVERY_READY",
+                )
             ):
                 self._fail("vehicle identity changed on active endpoint")
                 return
@@ -534,6 +538,7 @@ class DoryClient:
                 if self._initialization in (
                     "INITIALIZING",
                     "READY",
+                    "ARMED_INHIBITED",
                     "RECOVERY_INITIALIZING",
                     "RECOVERY_READY",
                 ) and (
@@ -681,7 +686,11 @@ class DoryClient:
                         self._state = "CONNECTED"
                         self._log.info("native session accepted")
                         self._condition.notify_all()
-                    if self._initialization in ("READY", "RECOVERY_READY"):
+                    if self._initialization in (
+                        "READY",
+                        "ARMED_INHIBITED",
+                        "RECOVERY_READY",
+                    ):
                         self._ready()
                 if self._peer is not None:
                     datagrams = [(frame, _PEER) for frame in self._peer.poll(now)]
@@ -1014,20 +1023,20 @@ class DoryClient:
         *,
         authorize_propulsion: bool = False,
     ) -> None:
-        """Attach armed-inhibited runtime for explicit manual disarm (memory ONLY).
+        """Attach armed-inhibited runtime for explicit manual disarm.
 
-        Unconditionally unavailable on physical UDP sessions pending separate
-        hardware safety validation. Never emits periodic ``RC_CHANNELS_OVERRIDE``
-        (including neutral vectors), never arms, never auto-disarms, and never
-        replays prior commands.
+        Private hardware-validation candidate: supports both ``memory`` and
+        authorized ``udp`` sessions when HTTP control acquisition has already
+        succeeded (``acquisition == "granted"``) and the vehicle reports a fresh
+        supported armed heartbeat ``(128, 2, 4)``. Never emits periodic
+        ``RC_CHANNELS_OVERRIDE`` (including neutral vectors), never arms, never
+        auto-disarms, and never replays prior commands. Movement, pitch,
+        lighting, and arming remain inhibited until explicit manual disarm
+        confirms and ``resume_disarmed_initialization()`` completes.
         """
         from open_dory._motor_public import ContinuousRuntime
         from open_dory.motors import ControlConfig
 
-        if not self._simulated or self._transport is not None:
-            raise SessionStateError(
-                "armed-state control reacquisition is disabled on physical UDP sessions"
-            )
         if config is not None and not isinstance(config, ControlConfig):
             raise ValueError("ControlConfig required")
         if authorize_propulsion is not True:
@@ -1074,11 +1083,69 @@ class DoryClient:
                 runtime.led = self._retained_led
                 self.motors._runtime = runtime
                 self._motor = runtime
-                self._initialization = "READY"
+                self._initialization = "ARMED_INHIBITED"
                 self._heartbeat_until = 0.0
                 self._led_authorized = False
         finally:
             self._operation.release()
+
+    def resume_disarmed_initialization(
+        self,
+        *,
+        authorize_led: bool = False,
+        readiness_timeout: float = 5.0,
+        timing_policy: Optional[InitializationTimingPolicy] = None,
+    ) -> InitializationResult:
+        """Finish normal disarmed initialization after confirmed manual disarm.
+
+        Reuses the already-granted HTTP control acquisition without repeating
+        acquisition, automatically arming, or replaying prior commands.
+        """
+        _seconds(readiness_timeout, "readiness_timeout")
+        with self._condition:
+            self._require_connected()
+            if self._initialization != "ARMED_INHIBITED":
+                raise SessionStateError(
+                    "session is not in armed-inhibited attachment state"
+                )
+            if self._acquisition != "granted":
+                raise SessionStateError("control acquisition grant required")
+            motor = self._motor
+            if (
+                motor is None
+                or not motor.armed_inhibited
+                or motor.revoked
+                or motor.phase != "DISARMED"
+                or motor.disarm_outcome != "confirmed_disarmed"
+            ):
+                raise SessionStateError(
+                    "confirmed sustained protocol disarm required before resuming "
+                    "normal initialization"
+                )
+            if (
+                self._heartbeat is None
+                or time.monotonic() - self._heartbeat.received_at > self._freshness
+            ):
+                raise ConnectionLostError("fresh disarmed heartbeat required")
+            f = self._heartbeat.fields
+            hb_state = (
+                f.get("base_mode"),
+                f.get("custom_mode"),
+                f.get("system_status"),
+            )
+            if hb_state != (0, 2, 4):
+                raise SessionStateError(
+                    f"normal initialization requires disarmed state (0, 2, 4), got {hb_state}"
+                )
+            self._motor = None
+            self.motors._runtime = None
+            self._initialization = "NOT_STARTED"
+        return self.initialize_control(
+            authorize_control=True,
+            authorize_led=authorize_led,
+            readiness_timeout=readiness_timeout,
+            timing_policy=timing_policy,
+        )
 
     def initialize_recovery(
         self, *, authorize_disarm: bool = False, readiness_timeout: float = 5.0
@@ -1404,10 +1471,6 @@ class DoryClient:
     ) -> None:
         from open_dory._motor_public import ContinuousRuntime
 
-        if allow_armed_attach and (not self._simulated or self._transport is not None):
-            raise SessionStateError(
-                "armed-state control reacquisition is disabled on physical UDP sessions"
-            )
         if not self._operation.acquire(blocking=False):
             raise SessionStateError("another operation is active")
         try:
@@ -1420,18 +1483,26 @@ class DoryClient:
                 if self._heartbeat is None:
                     raise SessionStateError("motor entry requires fresh heartbeat")
                 base_mode = self._heartbeat.fields["base_mode"]
-                if base_mode != 0 and not (allow_armed_attach and base_mode == 128):
+                if base_mode != 0 and not (
+                    allow_armed_attach
+                    and base_mode == 128
+                    and self._acquisition == "granted"
+                ):
                     raise SessionStateError("motor entry requires disarmed vehicle")
+                armed_inhibited = bool(allow_armed_attach and base_mode == 128)
                 runtime = ContinuousRuntime(
                     config,
                     authorize=authorize,
-                    armed_inhibited=bool(allow_armed_attach and base_mode == 128),
+                    armed_inhibited=armed_inhibited,
                 )
                 runtime.observed_at = self._heartbeat.received_at
                 runtime.freshness = self._freshness
                 runtime.led = self._retained_led
                 self.motors._runtime = runtime
                 self._motor = runtime
+                if armed_inhibited:
+                    self._initialization = "ARMED_INHIBITED"
+                    self._led_authorized = False
                 self._heartbeat_until = 0.0
         finally:
             self._operation.release()

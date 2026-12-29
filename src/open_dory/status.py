@@ -6,6 +6,8 @@ from typing import Optional
 
 DEFAULT_UDP_SETTLE_SECONDS = 15.0
 DEFAULT_UDP_GCS_HEARTBEAT_SECONDS = 10.0
+CANDIDATE_UDP_SETTLE_SECONDS = 0.2
+CANDIDATE_UDP_GCS_HEARTBEAT_SECONDS = 2.0
 DEFAULT_MEMORY_SETTLE_SECONDS = 0.03
 DEFAULT_MEMORY_GCS_HEARTBEAT_SECONDS = 0.03
 DEFAULT_VERSION_TIMEOUT_SECONDS = 5.0
@@ -19,6 +21,9 @@ class InitializationTimingPolicy:
     The 15 s settle wait and 10 s GCS-heartbeat wait originated as experimental
     observation windows, not proven firmware prerequisites. Keep defaults
     unchanged until cold-start and warm-reconnect hardware validation completes.
+    ``mode="evidence_based_candidate"`` mirrors captured OEM cold-start timing
+    (HTTP grant -> ~0.2 s -> GCS HB -> ~1.6 s -> cmd 520 + params) as an
+    explicit opt-in candidate for supervised physical validation.
     """
 
     settle_seconds: float = DEFAULT_UDP_SETTLE_SECONDS
@@ -36,8 +41,10 @@ class InitializationTimingPolicy:
             value = getattr(self, name)
             if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be finite and positive")
-        if self.mode != "legacy_fixed":
-            raise ValueError("only mode='legacy_fixed' is supported until validated")
+        if self.mode not in ("legacy_fixed", "evidence_based_candidate"):
+            raise ValueError(
+                "mode must be 'legacy_fixed' or 'evidence_based_candidate'"
+            )
 
     @classmethod
     def for_transport(cls, *, simulated: bool) -> "InitializationTimingPolicy":
@@ -48,6 +55,23 @@ class InitializationTimingPolicy:
                 gcs_heartbeat_seconds=DEFAULT_MEMORY_GCS_HEARTBEAT_SECONDS,
             )
         return cls()
+
+    @classmethod
+    def evidence_based_candidate(
+        cls, *, simulated: bool = False
+    ) -> "InitializationTimingPolicy":
+        """Return the shortened OEM-evidenced timing candidate (not default)."""
+        if simulated:
+            return cls(
+                settle_seconds=DEFAULT_MEMORY_SETTLE_SECONDS,
+                gcs_heartbeat_seconds=DEFAULT_MEMORY_GCS_HEARTBEAT_SECONDS,
+                mode="evidence_based_candidate",
+            )
+        return cls(
+            settle_seconds=CANDIDATE_UDP_SETTLE_SECONDS,
+            gcs_heartbeat_seconds=CANDIDATE_UDP_GCS_HEARTBEAT_SECONDS,
+            mode="evidence_based_candidate",
+        )
 
 
 @dataclass(frozen=True)

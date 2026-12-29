@@ -32,6 +32,8 @@ from open_dory.exceptions import (
 from open_dory.mavlink.parser import MavlinkParser
 from open_dory.motors import ControlConfig
 from open_dory.status import (
+    CANDIDATE_UDP_GCS_HEARTBEAT_SECONDS,
+    CANDIDATE_UDP_SETTLE_SECONDS,
     DEFAULT_MEMORY_GCS_HEARTBEAT_SECONDS,
     DEFAULT_MEMORY_SETTLE_SECONDS,
     DEFAULT_UDP_GCS_HEARTBEAT_SECONDS,
@@ -329,27 +331,95 @@ def test_armed_inhibited_memory_session_emits_zero_rc_and_allows_manual_disarm()
 
 
 # ---------------------------------------------------------------------------
-# 3. Unconditional physical UDP restriction (no bypass)
+# 3. Armed-inhibited UDP candidate guards & resume after confirmed disarm
 # ---------------------------------------------------------------------------
 
 
-def test_armed_attach_unconditionally_rejected_on_udp_and_injected_transport():
-    udp_client = DoryClient(transport="udp", authorize_connect=True)
-    with pytest.raises(SessionStateError, match="physical UDP"):
-        udp_client.attach_armed_inhibited(authorize_propulsion=True)
-    with pytest.raises(SessionStateError, match="physical UDP"):
-        udp_client.motors.start(allow_armed_attach=True, authorize_propulsion=True)
+def test_armed_attach_udp_requires_grant_propulsion_auth_and_fresh_armed_hb():
+    from open_dory.exceptions import AuthorizationRequiredError
 
-    # Even if a test mutated _simulated=True while _transport is set, still blocked.
-    injected = DoryClient(transport="memory")
-    injected._transport = object()
+    client = DoryClient(transport="udp", authorize_connect=True)
+    client._state = "CONNECTED"
+    client._native = True
     try:
-        with pytest.raises(SessionStateError, match="physical UDP"):
-            injected.attach_armed_inhibited(authorize_propulsion=True)
-        with pytest.raises(SessionStateError, match="physical UDP"):
-            injected.motors.start(allow_armed_attach=True, authorize_propulsion=True)
+        # Missing propulsion auth rejected.
+        with pytest.raises(AuthorizationRequiredError):
+            client.attach_armed_inhibited(authorize_propulsion=False)
+
+        # Missing HTTP control grant rejected.
+        client._record(
+            heartbeat(time.monotonic(), base_mode=128, custom_mode=2, system_status=4)
+        )
+        with pytest.raises(SessionStateError, match="control acquisition"):
+            client.attach_armed_inhibited(authorize_propulsion=True)
+
+        # Unsupported tuple rejected even with grant.
+        client._acquisition = "granted"
+        client._record(
+            heartbeat(time.monotonic(), base_mode=128, custom_mode=19, system_status=4)
+        )
+        with pytest.raises(SessionStateError, match=r"\(128, 2, 4\)"):
+            client.attach_armed_inhibited(authorize_propulsion=True)
+
+        # Fresh supported (128, 2, 4) with grant attaches in ARMED_INHIBITED mode.
+        client._record(
+            heartbeat(time.monotonic(), base_mode=128, custom_mode=2, system_status=4)
+        )
+        client.attach_armed_inhibited(authorize_propulsion=True)
+        assert client.status.initialization == "ARMED_INHIBITED"
+        assert client.motors.status.armed_inhibited is True
+        assert client.motors.status.movement_inhibited is True
+        assert client.motors.status.rc_count == 0
+        # Non-disarm SDK ops remain blocked while ARMED_INHIBITED.
+        with pytest.raises(SessionStateError):
+            client.request_version()
+        with pytest.raises(SessionStateError):
+            client.read_parameters()
+        with pytest.raises(AuthorizationRequiredError):
+            client.set_led(True)
     finally:
-        injected.close()
+        client._state = "CLOSED"
+
+
+def test_armed_inhibited_resume_after_confirmed_disarm_reuses_grant():
+    client = DoryClient(transport="memory")
+    client.connect()
+    try:
+        client._peer.motor_armed = True
+        _wait_for_heartbeat(client, armed=True)
+
+        acq = client.acquire_control(authorize_control=True)
+        assert acq.outcome == "granted"
+        client.attach_armed_inhibited(authorize_propulsion=True)
+        assert client.status.initialization == "ARMED_INHIBITED"
+
+        # Cannot resume before manual disarm confirms.
+        with pytest.raises(SessionStateError, match="confirmed sustained"):
+            client.resume_disarmed_initialization()
+
+        client.motors.disarm()
+        deadline = time.monotonic() + 3.0
+        while client.motors.status.transition.phase != "DISARMED":
+            assert time.monotonic() < deadline, client.motors.status
+            time.sleep(0.02)
+
+        assert client.motors.status.rc_count == 0
+        _wait_for_heartbeat(client, armed=False)
+
+        # Resume normal disarmed initialization reusing the existing grant.
+        init_res = client.resume_disarmed_initialization(authorize_led=True)
+        assert init_res.acquisition == "granted"
+        assert client.status.initialization == "READY"
+        assert client.capabilities["led"].authorized is True
+        # Start normal motors disarmed — no auto-arm or replay.
+        client.motors.start(ControlConfig(), authorize_propulsion=True)
+        st = client.motors.status
+        assert st.armed_inhibited is False
+        assert st.transition.phase == "DISARMED"
+        assert st.observed_armed is False
+        assert st.owner is None
+    finally:
+        client.close()
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +531,11 @@ def test_initialization_timing_policy_retains_existing_defaults():
     assert udp.gcs_heartbeat_seconds == DEFAULT_UDP_GCS_HEARTBEAT_SECONDS == 10.0
     assert udp.mode == "legacy_fixed"
 
+    cand = InitializationTimingPolicy.evidence_based_candidate(simulated=False)
+    assert cand.settle_seconds == CANDIDATE_UDP_SETTLE_SECONDS == 0.2
+    assert cand.gcs_heartbeat_seconds == CANDIDATE_UDP_GCS_HEARTBEAT_SECONDS == 2.0
+    assert cand.mode == "evidence_based_candidate"
+
     mem = InitializationTimingPolicy.for_transport(simulated=True)
     assert mem.settle_seconds == DEFAULT_MEMORY_SETTLE_SECONDS == 0.03
     assert mem.gcs_heartbeat_seconds == DEFAULT_MEMORY_GCS_HEARTBEAT_SECONDS == 0.03
@@ -471,6 +546,16 @@ def test_initialization_timing_policy_retains_existing_defaults():
         InitializationTimingPolicy(settle_seconds=-1.0)
     with pytest.raises(ValueError):
         InitializationTimingPolicy(version_timeout_seconds=0.0)
+
+
+def test_cli_timing_policy_defaults_to_legacy_and_accepts_candidate():
+    from open_dory.apps.pilot.app import build_parser
+
+    assert build_parser().parse_args([]).timing_policy == "legacy"
+    assert (
+        build_parser().parse_args(["--timing-policy", "candidate"]).timing_policy
+        == "candidate"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -513,7 +598,7 @@ def test_progressive_init_preserves_observation_on_acquisition_failure(outcome):
     fake_client.motors.start.assert_not_called()
 
 
-def test_progressive_init_keeps_armed_udp_observation_only_without_http():
+def test_progressive_init_attaches_armed_inhibited_on_granted_udp():
     from open_dory.apps.pilot_qt.controller import _initialize_with_telemetry
 
     fake_client = MagicMock()
@@ -523,10 +608,47 @@ def test_progressive_init_keeps_armed_udp_observation_only_without_http():
         heartbeat_fresh=True,
         heartbeat_tuple=(128, 2, 4),
     )
+    fake_client.acquire_control.return_value = ControlAcquisitionResult(
+        outcome="granted", remote_ownership="unknown"
+    )
     conn = SimpleNamespace(
         state="Initializing",
         stop=threading.Event(),
         observation_only=False,
+        armed_inhibited=False,
+        control_inhibited_reason="",
+        result={},
+    )
+    _initialize_with_telemetry(
+        fake_client,
+        ControlConfig(),
+        authorize_led=False,
+        enhanced_telemetry=False,
+        connection=conn,
+    )
+    assert conn.armed_inhibited is True
+    assert conn.observation_only is False
+    fake_client.acquire_control.assert_called_once_with(authorize_control=True)
+    fake_client.attach_armed_inhibited.assert_called_once()
+    fake_client.initialize_control.assert_not_called()
+    fake_client.motors.start.assert_not_called()
+
+
+def test_progressive_init_keeps_unsupported_udp_observation_only_without_http():
+    from open_dory.apps.pilot_qt.controller import _initialize_with_telemetry
+
+    fake_client = MagicMock()
+    fake_client._simulated = False
+    fake_client.status = SimpleNamespace(state="CONNECTED")
+    fake_client.readiness = SimpleNamespace(
+        heartbeat_fresh=True,
+        heartbeat_tuple=(128, 19, 4),
+    )
+    conn = SimpleNamespace(
+        state="Initializing",
+        stop=threading.Event(),
+        observation_only=False,
+        armed_inhibited=False,
         control_inhibited_reason="",
         result={},
     )
@@ -538,7 +660,7 @@ def test_progressive_init_keeps_armed_udp_observation_only_without_http():
         connection=conn,
     )
     assert conn.observation_only is True
-    assert "unavailable on physical udp" in conn.control_inhibited_reason.lower()
+    assert "unsupported state" in conn.control_inhibited_reason.lower()
     fake_client.acquire_control.assert_not_called()
     fake_client.initialize_control.assert_not_called()
     fake_client.motors.start.assert_not_called()

@@ -173,6 +173,13 @@ def build_parser() -> argparse.ArgumentParser:
     logs.add_argument(
         "--no-log-file", action="store_true", help="console diagnostics only"
     )
+    p.add_argument(
+        "--timing-policy",
+        choices=("legacy", "candidate"),
+        default="legacy",
+        help="control initialization wait policy: legacy (15s/10s default) or "
+        "candidate (0.2s/2.0s OEM-evidenced timing for supervised physical validation)",
+    )
     p.add_argument("--log-level", choices=("INFO", "DEBUG"), default="INFO")
     return p
 

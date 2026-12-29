@@ -219,7 +219,13 @@ class MotorControl:
             raise SessionStateError("call motors.start first")
         if healthy:
             with self._client._condition:
-                self._client._require_initialized()
+                if (
+                    self._runtime.armed_inhibited
+                    and self._client._initialization == "ARMED_INHIBITED"
+                ):
+                    self._client._ready()
+                else:
+                    self._client._require_initialized()
         return self._runtime
 
     @property

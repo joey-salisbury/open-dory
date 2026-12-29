@@ -641,11 +641,10 @@ class StateCard(QFrame):
             show_simulate = True
             show_recovery = True
             footnote = (
-                "Automatic disarm recovery is disabled, and armed-state control "
-                "reacquisition is unavailable on physical UDP sessions. Use "
-                "Observe Vehicle State (F7) for read-only telemetry; if thrusters "
-                "remain active, use the official CHASING app or independent safe "
-                "intervention."
+                "Automatic disarm recovery is disabled. Reconnect observes "
+                "vehicle state first and keeps controls inhibited if armed so "
+                "you can manually disarm; if thrusters remain active, use "
+                "independent safe intervention."
             )
         elif recovery_complete:
             eyebrow = "RECOVERY COMPLETE"
