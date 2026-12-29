@@ -1,8 +1,6 @@
 # Pilot profiles and pitch adjustment
 
-**Fine Control is the proposed ordinary startup default. Fine Control and Cruise
-await supervised physical acceptance.** Profiles are application settings, not vehicle modes, calibrated
-speeds, or safe envelopes. Public SDK defaults, bounds and encoding are unchanged.
+Profiles are application settings, not vehicle modes, calibrated speeds, or safe envelopes.
 
 ## Movement profiles
 
