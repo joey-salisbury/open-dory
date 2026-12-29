@@ -1,8 +1,10 @@
-"""CLI entrypoint and QMainWindow for the optional Qt OpenDory Pilot.
+"""CLI entrypoint and QMainWindow for the OpenDory Pilot desktop application.
 
-Run ``opendory-pilot-qt`` (requires ``open-dory[video,piloting,gui]``).
-By default opens in a clean disconnected state with Start Simulation and
-Connect to Dory actions. Explicit CLI flags still auto-start as specified.
+Run ``opendory-pilot`` (or the compatibility alias ``opendory-pilot-qt``);
+requires ``open-dory[video,piloting,gui]``. By default opens in a clean
+disconnected state with Start Simulation and Connect to Dory actions. Explicit
+CLI flags still auto-start as specified. The legacy SDL application remains
+available as ``opendory-pilot-legacy`` (``open-dory[video,piloting]``).
 """
 
 from __future__ import annotations

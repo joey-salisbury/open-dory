@@ -30,7 +30,8 @@ classifiers = [
 ]
 
 [project.scripts]
-opendory-pilot = "open_dory.apps.pilot.app:main"
+opendory-pilot = "open_dory.apps.pilot_qt.app:main"
+opendory-pilot-legacy = "open_dory.apps.pilot.app:main"
 opendory-pilot-qt = "open_dory.apps.pilot_qt.app:main"
 
 [project.urls]

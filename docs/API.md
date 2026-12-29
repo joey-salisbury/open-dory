@@ -54,7 +54,7 @@ failure consumes the session. Runtime state/heartbeat loss revokes control.
 |---|---|
 | `request_version(timeout=5.0)` | Request-associated ACK/version; not authoritative overall firmware identity |
 | `read_parameters(timeout=10.0)` | Indexed `ParameterInventory`; inspect completeness, missing indices, duplicate names and counts |
-| `configure_telemetry(profile="rich")` | Bounded supported request schedule, not a promised message rate; physical execution approximately 30 s |
+| `configure_telemetry(profile="rich", *, skip_if_active=False)` | Bounded supported request schedule, not a promised message rate; physical execution approximately 30 s when requesting streams. With `skip_if_active=True`, skips the parameter read and stream requests (returning `requests_sent=0`) when all seven core rich telemetry types (`heartbeat`, `attitude`, `raw_imu`, `pressure`, `vfr_hud`, `battery`, `system_status`) have each been freshly observed at least twice during the current session |
 | `set_led(enabled)` | Boolean, bounded local transmission accounting; no physical ACK; shared RC writer when motors selected |
 | `close()` | Cancels local work, closes resources and joins workers; does not actuate or release remote ownership |
 
@@ -133,6 +133,31 @@ for video diagnostics but does not select or restrict the video interface.
 The port is used. `bind_address` still applies to native-session/MAVLink sockets;
 it is not a video isolation/security boundary. Use an isolated network and
 appropriate firewall policy. Interface-specific video selection is not supported.
+
+## Local photo and video capture
+
+`open_dory.video.capture` provides reusable, Qt-independent local capture over
+decoded BGR24 `VideoFrame` objects using PyAV (`[video]` extra; no Pillow or
+OpenCV required). Local capture never opens a second vehicle connection or
+sends native onboard camera or storage commands.
+
+- `default_capture_dir()` returns `~/OpenDory/captures` (outside source control).
+- `build_capture_path(directory, *, kind, extension, simulated=False, now=None)`
+  builds unique timestamped filenames (`dory_` for live, `dory_sim_` for
+  simulation).
+- `save_snapshot_png(frame, directory, *, simulated=False, now=None)` encodes a
+  native-resolution PNG and writes it atomically via temp file + `os.replace`.
+- `VideoRecorder(directory, *, simulated=False, max_queue_size=8, preferred_codec="libx264")`
+  encodes MP4 (`libx264` with `mpeg4` fallback, `movflags=faststart`) on a
+  bounded background worker thread. `submit(frame)` is strictly non-blocking and
+  drops frames when full so disk or encoder stalls cannot delay preview or
+  control loops. `stop(timeout=5.0)` drains queued frames, finalizes the MP4,
+  and returns an immutable `RecordingStatus` (`active`, `path`,
+  `elapsed_seconds`, `frames_written`, `frames_dropped`, `error`, `simulated`,
+  `codec`). Encoder and muxer time bases both use `1/1000` with monotonic
+  DTS/PTS guards to handle irregular real-world frame arrival rates. Abrupt
+  process termination (e.g., `SIGKILL` or power loss) is not guaranteed to leave
+  a playable MP4.
 
 ## Concurrency, errors and shutdown
 

@@ -6,11 +6,25 @@ does not establish the initiating cause of the recurrent communications failure.
 
 ## Ordinary operation
 
-Pilot keeps its window open when a Dory is unavailable, initialization fails, or
-an established session is lost. Initial launch makes one authorized attempt.
-There is no automatic retry or reconnection. Expected connection errors are shown
-with context; unexpected application errors still receive bounded shutdown and
-an error exit. SDK exceptions remain meaningful to other applications.
+`opendory-pilot` launches the PySide6 desktop Pilot (`open-dory[video,piloting,gui]`),
+with `opendory-pilot-qt` retained as a compatibility alias. The earlier SDL
+application remains available as `opendory-pilot-legacy` (`open-dory[video,piloting]`)
+for troubleshooting and regression testing.
+
+The desktop Pilot opens in a clean disconnected state and keeps its window open
+when a Dory is unavailable, initialization fails, or an established session is
+lost. Each connection attempt is explicitly initiated by the operator (or via
+explicit CLI override flags). There is no automatic retry or reconnection.
+Expected connection errors are shown with context; unexpected application errors
+still receive bounded shutdown and an error exit. SDK exceptions remain
+meaningful to other applications.
+
+**Known timing note:** `initialize_control()` currently includes 25 seconds of
+unconditional fixed waits (a 15 s settle wait and a 10 s GCS-heartbeat wait)
+within roughly 28 s total physical control initialization. These waits are
+preserved unchanged in this release and tracked as a separate future SDK
+optimization opportunity. Optional rich telemetry streaming does not replace
+current-session control-authority establishment.
 
 - **Retry Connection / F5:** request one new normal session after old teardown.
 - **Cancel / Disconnect / F6:** cancel an attempt, or request bounded normal

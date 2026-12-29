@@ -3,10 +3,12 @@
 ## Start with the graphical pilot
 
 Follow the main README's [installation and hardware quick start](../README.md#pilot-your-dory)
-for live video, authorizations, controller mappings and disarm precautions, or
-[try the same window without hardware](../README.md#no-hardware-try-the-same-pilot).
-The installed command is `opendory-pilot`; the equivalent source-checkout launcher
-is `python -m examples.manual_pilot`. Both run the same application.
+for live video, in-app connection modes, controller mappings, local capture and
+disarm precautions, or [try simulation without hardware](../README.md#no-hardware-try-simulation).
+The primary desktop command is `opendory-pilot` (compatibility alias:
+`opendory-pilot-qt`; requires `open-dory[video,piloting,gui]`). The legacy SDL
+pilot remains available as `opendory-pilot-legacy` and via
+`python -m examples.manual_pilot` (requires `open-dory[video,piloting]`).
 
 ## Other source-checkout examples
 

@@ -19,11 +19,13 @@ python -m venv .venv
 - macOS/Linux: `source .venv/bin/activate`
 
 ```bash
-python -m pip install "open-dory[video,piloting]"
+python -m pip install "open-dory[video,piloting,gui]"
 ```
 
-Video adds PyAV and NumPy; piloting adds pygame-ce. OpenCV is not required.
-The core-only install is `python -m pip install open-dory`.
+Video adds PyAV and NumPy; piloting adds pygame-ce; GUI adds PySide6-Essentials
+for the desktop Pilot application. OpenCV is not required. The core-only SDK
+install is `python -m pip install open-dory`, and the legacy SDL pilot uses
+`python -m pip install "open-dory[video,piloting]"`.
 See [compatibility and validation](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md)
 for tested configurations. This checkout is a release candidate; if the package
 or command is not available from your package index, use the source install below.
@@ -36,9 +38,9 @@ to the buoy's Wi-Fi, close the official app/other control sessions, and allow
 local UDP through your firewall **only on that isolated network**. Check local
 IPv4 routing to the current native peer, `192.168.1.1:40000`; discovery is not automatic.
 
-Connect an SDL-mapped gamepad before launch (Xbox-style labels below). The first
-controller is selected; use `--controller-index 1` for the second. No gamepad?
-Replace `--input gamepad` with `--input keyboard`. There is no silent fallback.
+Connect an SDL-mapped gamepad before launch (Xbox-style labels below), or select
+**Keyboard** in Settings or the connect dialog. There is no silent fallback from
+a selected gamepad.
 
 > **Before enabling hardware:** keep direct supervision and a means of operator
 > intervention. This is not a safety system. Input loss, centered commands and
@@ -46,94 +48,133 @@ Replace `--input gamepad` with `--input keyboard`. There is no silent fallback.
 > and battery readings are raw/unvalidated. Read the
 > [operating limits](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations).
 
-### 3. Launch the video and piloting window
-
-Run only when you intend to authorize connection, control initialization and propulsion:
+### 3. Launch OpenDory Pilot
 
 ```bash
-opendory-pilot --transport udp --input gamepad --authorize-connect --authorize-control --authorize-propulsion --authorize-led
+opendory-pilot
 ```
 
-Permissions express operator intent, not authentication.
-Launch initializes control but does not itself arm the motors.
-UDP failure never falls back to simulation; there is no automatic reconnect.
-Connection failures remain visible in the open window. Use **Retry Connection
-(F5)** after checking power/Wi-Fi, **Cancel (F6)**, or the restricted
-**Recovery: connect + disarm (F7)** action. Recovery cannot arm or restore movement.
-See [connection lifecycle and qualifications](docs/PILOT_CONNECTION.md).
+By default, `opendory-pilot` opens in a clean disconnected state with prominent
+**Start Simulation** and **Connect to Dory** actions. No sockets open until you
+explicitly connect.
+
+- **Connect to Dory** lets you select one connection mode:
+  - **Manual Piloting** (connect, control, propulsion, and normal lighting)
+  - **Observation Only** (connect and view live video/telemetry; no control)
+  - **Restricted Recovery** (connect and issue one bounded disarm request)
+- Advanced connection settings (collapsed by default) expose manual bind-address
+  selection and the **Enhanced telemetry initialization** preference.
+- `opendory-pilot-qt` is retained as a compatibility alias for `opendory-pilot`.
+- The earlier SDL interface remains available as `opendory-pilot-legacy`
+  (requires `open-dory[video,piloting]`) for troubleshooting and regression tests.
+
+Permissions express operator intent, not authentication. Launch and connection
+do not arm the motors. UDP failure never falls back to simulation; there is no
+automatic reconnect. Live video displays progressively as soon as frames arrive
+while optional telemetry initialization finishes. Connection failures remain
+visible in the open window with **Retry Connection (F5)**, **Cancel /
+Disconnect (F6)**, and **Recovery: connect + disarm (F7)**. Recovery cannot arm
+or restore movement. See [connection lifecycle and qualifications](docs/PILOT_CONNECTION.md).
 
 Keep the window focused. Wait for live video, a connected session and confirmed
 disarmed status. Center sticks and release pitch triggers/movement keys, then
-press **Start / Enter** to arm; wait for **ARMED** before moving controls.
+click **Arm** or press **Start / Enter**; wait for **ARMED** before moving controls.
 
-### 4. Pilot, disarm and exit
+### 4. Pilot, capture, disarm and exit
 
 | Action | Gamepad (SDL Xbox labels) | Keyboard |
 |---|---|---|
 | Surge positive / negative | Left stick up / down | W / S |
 | Yaw positive / negative | Left stick right / left | D / A |
 | Heave positive / negative | Right stick up / down | R / F |
+| Switch Fine Control / Cruise | Y | M |
 | Increase / decrease retained pitch command | Hold RT / LT | Hold E / Q |
 | Center commanded pitch | Right-stick click | C |
 | Arm when disarmed; disarm when armed/pending/uncertain | Start | Enter |
 | Explicit disarm | B or keyboard Escape | Escape |
 | Toggle lighting | A | L |
+| Fullscreen video | — | F11 |
 | Exit and request disarm | Close window | Close window |
 
-These signs are normalized commands, not guaranteed physical directions. Pitch
-is retained commanded offset, not measured angle; physical polarity/range/reset
-remain qualified. Movement inputs may be combined; opposite movement keys are
-invalid. Unlisted buttons do nothing. Escape disarms without closing the window.
+These signs are normalized commands, not guaranteed physical directions.
+**Target Pitch** is a retained normalized commanded value, not a measured angle;
+physical polarity, range and reset remain qualified. Raw `ch2`/`ch8` values are
+available in the expandable **Diagnostics** drawer. Movement inputs may be
+combined; opposite movement keys are invalid. Unlisted buttons do nothing.
+Escape disarms without closing the window.
+
+- **Telemetry & status:** Battery percentage appears in the header and fullscreen
+  HUD, with voltage, source, freshness, and unvalidated provenance in tooltips
+  and **Diagnostics**. Optional pressure, attitude, and heading fields appear in
+  the collapsible telemetry overlay and remain raw/unvalidated.
+- **Local photo & video capture:** Compact camera and record buttons on the
+  right edge of the video viewport save native-resolution **PNG** snapshots and
+  **MP4** recordings locally with **no UI overlays or telemetry**. Capture uses
+  the decoded live/simulated stream only; it never issues native onboard Dory
+  camera or storage commands. Simulation captures use the `dory_sim_` filename
+  prefix. Configure the output directory in **Settings → Capture** (default:
+  `~/OpenDory/captures`, outside source control). Active recordings finalize on
+  disconnect, connection loss, and normal shutdown; abrupt process termination
+  is not guaranteed to leave a playable MP4.
+- **Settings & diagnostics:** Configure default bind address, enhanced telemetry
+  initialization, input source/controller, startup profile, telemetry overlay,
+  capture folder, and diagnostics expansion. Armed state, authority, movement,
+  pitch, LED state, authorizations, and active recording state are never persisted.
+- **Developers / CLI overrides:** Explicit flags such as `--transport memory`,
+  `--transport udp --authorize-...`, `--input`, `--profile`, `--duration`, and
+  `--report` remain supported. Run `opendory-pilot --help` for the full list.
 
 **To finish:** press B/Escape and confirm **DISARMED**, then close the window.
 Normal window exit also requests disarm and waits for confirmation; an unconfirmed
 disarm requires operator intervention. Focus/input loss cancels local movement;
 center controls before recovery. LED toggling while armed is not fully validated.
 
-<!-- Reserved for an authentic screenshot of this reference pilot. Add only an
-operator-supplied, reviewed image; identify hardware versus synthetic video.
-Do not substitute generated hardware imagery or an unverified UI mockup. -->
+<!-- Reserved for an authentic operator-supplied screenshot of the desktop
+reference pilot (e.g. docs/assets/pilot-hardware.png). Add only a reviewed real
+capture and clearly label hardware versus synthetic video. Do not substitute
+synthetic footage or mockups to represent physical hardware operation. -->
 
 **Reference-pilot screenshot:** space reserved for an authentic operator capture.
 
-## No hardware? Try the same pilot
+## No hardware? Try simulation
 
-After the same extras installation:
+Launch `opendory-pilot` and click **Start Simulation**, or launch directly:
 
 ```bash
 opendory-pilot --transport memory --input keyboard
 ```
 
-The same window supplies **synthetic video/state**, opens no sockets, and needs no
-hardware permissions. It is not a vehicle-physics simulator. The controls above
-also work with `--input gamepad`. Memory is the default transport, never a UDP fallback.
+Simulation supplies **synthetic video and state**, opens no sockets, and needs
+no hardware permissions. It is not a vehicle-physics simulator. The controls
+above also work with `--input gamepad`. Memory is never a silent UDP fallback.
 
-To check a gamepad mapping without an SDK session or sockets:
+To check a gamepad mapping without an SDK session or sockets (legacy CLI):
 
 ```bash
-opendory-pilot --transport memory --input gamepad --monitor-input --monitor-seconds 30
+opendory-pilot-legacy --transport memory --input gamepad --monitor-input --monitor-seconds 30
 ```
 
 ## Source installation and other examples
 
 See [Pilot profiles and pitch adjustment](docs/PILOT_CONTROLS.md) for movement
 bounds, pitch sensitivity versus range, offline rehearsal and proposed supervised
-comparisons. Fine Control is the proposed startup default; Y / M switches to
-Cruise. These await physical acceptance; Acceptance remains an explicit commissioning
-profile, not the default or a hidden Cruise limiter.
+comparisons. Fine Control is the startup default; Y / M switches to Cruise.
+Acceptance remains an explicit commissioning profile, not the default or a
+hidden Cruise limiter.
 
-To run this checkout's pilot or contribute, activate a virtual environment, then:
+To run from a source checkout or contribute, activate a virtual environment, then:
 
 ```bash
 git clone https://github.com/joey-salisbury/open-dory.git
 cd open-dory
-python -m pip install -e ".[video,piloting]"
-python -m examples.manual_pilot --transport memory --input keyboard
+python -m pip install -e ".[video,piloting,gui]"
+opendory-pilot
 ```
 
-The source launcher uses the same installed pilot. For hardware, replace
-`opendory-pilot` in the hardware command above with `python -m examples.manual_pilot`.
-Use the built wheel from your checkout for an unreleased, non-editable installation.
+The source launcher `python -m examples.manual_pilot` runs the **legacy SDL**
+pilot (`opendory-pilot-legacy`) so `[video,piloting]`-only workflows remain
+available without installing Qt. Use the built wheel from your checkout for an
+unreleased, non-editable installation.
 
 [Other examples](https://github.com/joey-salisbury/open-dory/blob/main/examples/README.md)
 include headless video/telemetry and a memory-only motor API walkthrough. For an

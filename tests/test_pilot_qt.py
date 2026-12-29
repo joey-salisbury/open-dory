@@ -1340,8 +1340,19 @@ def test_coordinator_reports_active_status_when_streams_already_running(tmp_path
         coord.close()
 
 
-def test_ui_local_photo_and_video_capture_lifecycle(tmp_path):
+def test_ui_local_photo_and_video_capture_lifecycle(tmp_path, monkeypatch):
+    import sys
+
     app = _qapp()
+    # Ensure real PyAV is active even if unit tests left a mock in sys.modules.
+    existing_av = sys.modules.get("av")
+    if existing_av is not None and not hasattr(existing_av, "__file__"):
+        monkeypatch.delitem(sys.modules, "av", raising=False)
+        monkeypatch.delitem(sys.modules, "av.error", raising=False)
+    real_av = pytest.importorskip("av")
+    monkeypatch.setitem(sys.modules, "av", real_av)
+    monkeypatch.setitem(sys.modules, "av.error", real_av.error)
+
     from PySide6.QtCore import QSettings
 
     from open_dory.apps.pilot_qt.controller import SessionCoordinator

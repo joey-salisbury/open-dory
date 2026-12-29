@@ -1,5 +1,31 @@
 # Compatibility, validation and limitations
 
+## Desktop Pilot MVP (PySide6) and local capture
+
+The desktop Pilot (`open_dory.apps.pilot_qt`, optional `[gui]` extra using
+`PySide6-Essentials`) is promoted to `opendory-pilot`, with `opendory-pilot-qt`
+retained as a compatibility alias and the earlier SDL application retained as
+`opendory-pilot-legacy` (`open-dory[video,piloting]`).
+
+The operator reports successful physical acceptance on Windows hardware for:
+- Windowed and fullscreen live underwater video with progressive display while
+  optional telemetry initialization completes.
+- Optional rich telemetry initialization before `motors.start()`, including
+  battery percentage, voltage, pressure, attitude, and heading observations
+  (all retained as raw/unvalidated readings).
+- Faster warm reconnection when `configure_telemetry(skip_if_active=True)` skips
+  redundant stream requests after fresh multi-sample observations.
+- Local native-resolution PNG snapshot capture, local MP4 video recording, and
+  playback of clean video without UI overlays.
+
+This is operator-reported physical acceptance on Windows, not a claim of Linux
+or macOS runtime hardware validation, sensor calibration, depth conversion, or
+native onboard media support. Control initialization still includes 25 seconds
+of unconditional fixed waits (15 s settle + 10 s GCS-heartbeat wait) within
+roughly 28 s total physical initialization; those waits remain unchanged and
+are tracked as a separate future SDK optimization opportunity. All recovery,
+ownership, physical-stopping, and sensor qualifications below remain active.
+
 ## December 28 operator acceptance of the combined candidate
 
 The operator reports successful **normal hardware acceptance** of integrated

@@ -454,10 +454,11 @@ class SessionCoordinator(QObject):
         self._started_at = time.monotonic()
         self._recorder: Optional[VideoRecorder] = None
         self._recorder_video: Any = None
+        self._capture_lock = threading.Lock()
         self._last_capture_error: str = ""
         self._last_capture_summary: str = ""
         self._last_capture_path: str = ""
-        self._snapshot_thread: Optional[threading.Thread] = None
+        self._snapshot_threads: list[threading.Thread] = []
 
         if self._input_source == "gamepad":
             self._open_gamepad(self._controller_index)
@@ -564,6 +565,8 @@ class SessionCoordinator(QObject):
         ):
             self._emit_view_state()
             return False
+        if self._recorder is not None:
+            self.stop_recording(quiet=False)
         effective_bind = (
             bind_address
             if bind_address is not None
@@ -708,21 +711,24 @@ class SessionCoordinator(QObject):
             try:
                 path = save_snapshot_png(frame, target_dir, simulated=simulated)
                 logging.info("local photo saved path=%s simulated=%s", path, simulated)
-                self._last_capture_path = str(path)
-                self._last_capture_summary = (
-                    f"Simulated photo saved ({frame.width}x{frame.height})"
-                    if simulated
-                    else f"Photo saved ({frame.width}x{frame.height})"
-                )
+                with self._capture_lock:
+                    self._last_capture_path = str(path)
+                    self._last_capture_summary = (
+                        f"Simulated photo saved ({frame.width}x{frame.height})"
+                        if simulated
+                        else f"Photo saved ({frame.width}x{frame.height})"
+                    )
                 msg = "Simulated photo saved" if simulated else "Photo saved"
                 self.capture_feedback.emit(msg, False)
             except Exception as exc:
                 logging.warning("photo capture failed: %s", exc)
-                self._last_capture_error = f"photo: {exc}"
+                with self._capture_lock:
+                    self._last_capture_error = f"photo: {exc}"
                 self.capture_feedback.emit("Photo failed — see Diagnostics", True)
 
+        self._snapshot_threads = [t for t in self._snapshot_threads if t.is_alive()]
         thread = threading.Thread(target=worker, name="pilot_qt.photo", daemon=True)
-        self._snapshot_thread = thread
+        self._snapshot_threads.append(thread)
         thread.start()
         return True
 
@@ -741,15 +747,17 @@ class SessionCoordinator(QObject):
             recorder.start()
         except Exception as exc:
             logging.warning("video recording failed to start: %s", exc)
-            self._last_capture_error = str(exc)
-            self._last_capture_summary = "Recording failed to start"
+            with self._capture_lock:
+                self._last_capture_error = str(exc)
+                self._last_capture_summary = "Recording failed to start"
             self.capture_feedback.emit("Recording failed — see Diagnostics", True)
             self._emit_view_state()
             return False
         self._recorder = recorder
         self._recorder_video = video
-        self._last_capture_error = ""
-        self._last_capture_summary = "Recording in progress"
+        with self._capture_lock:
+            self._last_capture_error = ""
+            self._last_capture_summary = "Recording in progress"
         setter = getattr(video, "set_recorder", None)
         if setter is not None:
             setter(recorder)
@@ -771,13 +779,29 @@ class SessionCoordinator(QObject):
         self._recorder = None
         self._recorder_video = None
         status = recorder.stop()
-        if status.path is not None:
-            self._last_capture_path = str(status.path)
+        with self._capture_lock:
+            if status.path is not None:
+                self._last_capture_path = str(status.path)
+            if status.error:
+                self._last_capture_error = status.error
+                self._last_capture_summary = (
+                    f"Recording failed ({status.frames_written} frames written)"
+                )
+            elif status.path is not None and status.frames_written > 0:
+                dropped = (
+                    f", {status.frames_dropped} dropped"
+                    if status.frames_dropped
+                    else ""
+                )
+                prefix = "Simulated video saved" if status.simulated else "Video saved"
+                self._last_capture_summary = (
+                    f"{prefix} ({status.elapsed_seconds:.1f}s, "
+                    f"{status.frames_written} frames{dropped}, {status.codec})"
+                )
+            else:
+                self._last_capture_error = "No frames captured before recording stopped"
+                self._last_capture_summary = "Recording incomplete (0 frames)"
         if status.error:
-            self._last_capture_error = status.error
-            self._last_capture_summary = (
-                f"Recording failed ({status.frames_written} frames written)"
-            )
             logging.warning(
                 "local video recording failed path=%s frames=%d dropped=%d error=%s",
                 status.path,
@@ -788,14 +812,7 @@ class SessionCoordinator(QObject):
             if not quiet:
                 self.capture_feedback.emit("Recording failed — see Diagnostics", True)
         elif status.path is not None and status.frames_written > 0:
-            dropped = (
-                f", {status.frames_dropped} dropped" if status.frames_dropped else ""
-            )
             prefix = "Simulated video saved" if status.simulated else "Video saved"
-            self._last_capture_summary = (
-                f"{prefix} ({status.elapsed_seconds:.1f}s, "
-                f"{status.frames_written} frames{dropped}, {status.codec})"
-            )
             logging.info(
                 "local video saved path=%s frames=%d dropped=%d elapsed=%.2fs codec=%s",
                 status.path,
@@ -815,8 +832,6 @@ class SessionCoordinator(QObject):
                     False,
                 )
         else:
-            self._last_capture_error = "No frames captured before recording stopped"
-            self._last_capture_summary = "Recording incomplete (0 frames)"
             if not quiet:
                 self.capture_feedback.emit(
                     "Recording incomplete — no frames captured", True
@@ -830,17 +845,23 @@ class SessionCoordinator(QObject):
         else:
             self.start_recording()
 
-    def _recording_snapshot(self) -> tuple[bool, float, int, str, str]:
+    def _recording_snapshot(self) -> tuple[bool, float, int, str, str, str, str]:
+        with self._capture_lock:
+            cap_err = self._last_capture_error
+            cap_summary = self._last_capture_summary
+            cap_path = self._last_capture_path
         rec = self._recorder
         if rec is None:
-            return False, 0.0, 0, self._last_capture_error, ""
+            return False, 0.0, 0, cap_err, "", cap_summary, cap_path
         st = rec.status
         return (
             st.active,
             st.elapsed_seconds,
             st.frames_dropped,
-            st.error or self._last_capture_error,
+            st.error or cap_err,
             "" if st.path is None else str(st.path),
+            cap_summary,
+            cap_path,
         )
 
     def cancel_or_disconnect(self) -> None:
@@ -1243,9 +1264,15 @@ class SessionCoordinator(QObject):
         )
         can_recover = not busy and not blocked
 
-        rec_active, rec_elapsed, rec_dropped, rec_err, rec_path = (
-            self._recording_snapshot()
-        )
+        (
+            rec_active,
+            rec_elapsed,
+            rec_dropped,
+            rec_err,
+            rec_path,
+            cap_summary,
+            cap_path,
+        ) = self._recording_snapshot()
         capture_avail = video is not None and not video_stale
 
         if logic is not None and client is not None and conn.session_ready:
@@ -1342,8 +1369,8 @@ class SessionCoordinator(QObject):
                 recording_dropped=rec_dropped,
                 recording_error=rec_err,
                 recording_path=rec_path,
-                last_capture_summary=self._last_capture_summary,
-                last_capture_path=self._last_capture_path,
+                last_capture_summary=cap_summary,
+                last_capture_path=cap_path,
             )
 
         status_msg = conn.error or (
@@ -1484,7 +1511,9 @@ class SessionCoordinator(QObject):
             self.stop_recording(quiet=True)
         if self._connection is not None:
             self._connection.close()
-        if self._snapshot_thread is not None and self._snapshot_thread.is_alive():
-            self._snapshot_thread.join(2.0)
+        for thread in self._snapshot_threads:
+            if thread.is_alive():
+                thread.join(2.0)
+        self._snapshot_threads.clear()
         self._logic = None
         self.gamepad.close()

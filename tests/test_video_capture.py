@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-import av
 import numpy as np
 import pytest
 
@@ -17,6 +17,26 @@ from open_dory.video.capture import (
     save_snapshot_png,
 )
 from open_dory.video.frame import VideoFrame
+
+# Ensure real PyAV is active even if unit test modules installed a MagicMock
+# in sys.modules["av"] during collection (matches test_video_integration.py).
+_existing_av = sys.modules.get("av")
+if _existing_av is not None and not hasattr(_existing_av, "__file__"):
+    sys.modules.pop("av", None)
+    sys.modules.pop("av.error", None)
+
+import av  # noqa: E402
+
+sys.modules["av"] = av
+sys.modules["av.error"] = av.error
+
+
+@pytest.fixture(autouse=True)
+def _ensure_real_av():
+    """Keep real PyAV bound regardless of test execution order."""
+    sys.modules["av"] = av
+    sys.modules["av.error"] = av.error
+    yield
 
 
 def _make_frame(
