@@ -81,12 +81,18 @@ when control acquisition is denied or ambiguous:
 4. **Evidence-based readiness and timing:** `client.readiness` reports the
    current heartbeat tuple, age, freshness, consecutive consistent heartbeat
    count, acquisition outcome, and `InitializationTimingPolicy`.
-5. **Motor-runtime attachment:** `attach_armed_inhibited()` and
-   `motors.start(..., allow_armed_attach=True)` are **unconditionally unavailable
-   on physical UDP sessions** and exist strictly for offline `memory`-transport
-   validation of armed-inhibited attachment (emitting no periodic
-   `RC_CHANNELS_OVERRIDE`, including neutral vectors, and permitting only an
-   explicitly requested simulated disarm).
+5. **Motor-runtime attachment and manual disarm:** `attach_armed_inhibited()`
+   supports authorized `memory` and `udp` sessions when HTTP control
+   acquisition is `"granted"` and a fresh supported armed heartbeat
+   `(128, 2, 4)` is observed, entering `ARMED_INHIBITED` (zero periodic
+   `RC_CHANNELS_OVERRIDE`, including neutral vectors; movement, pitch, lighting,
+   and arming inhibited; explicit manual `disarm()` enabled). After sustained
+   protocol disarm confirmation completes with a fresh `(0, 2, 4)` heartbeat,
+   `resume_disarmed_initialization()` reuses the existing HTTP grant to finish
+   normal disarmed initialization without auto-arming or replaying commands.
+   Repeated Windows physical acceptance has been operator-reported for this
+   workflow; it does not establish guaranteed physical stopping, firmware
+   fail-safe behavior, or universal recovery.
 
 ## Supported operations
 

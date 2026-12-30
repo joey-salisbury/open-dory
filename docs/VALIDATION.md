@@ -75,6 +75,19 @@ CI and do not imply Linux/macOS hardware validation or calibrated performance.
     combined manual movement (surge/heave ±60, yaw ±40, commanded pitch ±100 RC
     units), three arm/disarm cycles with accepted ACKs and matching observed
     heartbeat state, and retained pitch/LED command composition.
+- **Unified physical reconnection and manual disarm (operator-reported on Windows, firmware unknown):**
+  - Repeated physical acceptance passed covering normal connection and arming,
+    Wi-Fi interruption while armed, reconnection and HTTP control reacquisition
+    in `ARMED_INHIBITED` mode (zero periodic `RC_CHANNELS_OVERRIDE`, controls
+    inhibited), explicit manual disarm with visually confirmed thruster
+    stopping, sustained protocol disarm confirmation (`>= 3` consecutive distinct
+    fresh consistent disarmed heartbeats and `>= 1.0 s` post-ACK), return to
+    normal piloting and subsequent rearming, multiple repeated loss-and-reconnect
+    cycles, and the simplified **Reconnect (F5)** connection-loss screen.
+  - This acceptance resolves the functional reconnection and manual-disarm
+    workflow defects; it does **not** establish guaranteed physical stopping,
+    firmware fail-safe behavior, universal recovery across firmware/platforms,
+    HTTP grant exclusivity/release, or the initiating cause of Wi-Fi loss.
 - **Hardware recovery acceptance (operator-reported, superseded by post-PR #60 defect):**
   - **R1–R3 (Normal lifecycle and warnings):** Passed in the earlier run.
   - **R4 (Wi-Fi loss and restricted OpenDory recovery — SUPERSEDED / FAILED):**
@@ -105,13 +118,18 @@ crash-stop behavior, or guaranteed physical recovery.
 
 ## Operating limitations
 
-- **Progressive connection and armed-state reacquisition (offline-only):**
-  Separation of observation from explicit control acquisition (`denied` vs
-  `ambiguous`), isolated `InitializationTimingPolicy` (retaining 15 s / 10 s UDP
-  defaults), sustained protocol disarm confirmation (3 distinct fresh consistent
-  disarmed heartbeats and >= 1.0 s post-ACK), and armed-inhibited attachment
-  (zero periodic `RC_CHANNELS_OVERRIDE`, unconditionally disabled on physical
-  UDP) are offline-tested only and **not** hardware-validated.
+- **Initialization timing & experimental policy:** `initialize_control()`
+  retains `legacy_fixed` defaults (`15.0 s` settle + `10.0 s` GCS-heartbeat
+  wait on UDP). Shortened OEM-evidenced timing (`--timing-policy candidate`,
+  `0.2 s` / `2.0 s`) remains experimental and not accepted as default.
+- **Progressive connection & reconnection qualifications:** Separation of
+  observation from explicit control acquisition (`denied` vs `ambiguous`),
+  sustained protocol disarm confirmation (3 distinct fresh consistent disarmed
+  heartbeats and >= 1.0 s post-ACK), and `ARMED_INHIBITED` reconnection have
+  passed offline tests and operator-reported repeated Windows hardware
+  acceptance (firmware unknown). Protocol confirmation never guarantees physical
+  stopping, and universal recovery / Linux & macOS hardware runtime remain
+  unvalidated.
 - **No physical-stop guarantee:** OpenDory is experimental software, not a
   verified fail-safe mechanism. Local cancellation, centered commands,
   protocol disarm ACKs, `CONFIRMED_DISARMED`, and application closure or crash

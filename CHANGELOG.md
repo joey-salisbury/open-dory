@@ -24,18 +24,29 @@ package publication are completed.
   time-base handling (`1/1000`), and `dory_sim_` filename prefixing for
   simulation. Local capture does not invoke onboard Dory camera or storage
   commands.
-- **Progressive connection architecture and unified Connect / Reconnect:**
+- **Unified progressive connection, physical armed-state reconnection, and simplified UI:**
   Separates native connectivity, video/telemetry observation, explicit control
   acquisition (`DoryClient.acquire_control()` distinguishing explicit
   `"denied"` rejection from `"ambiguous"` outcomes while preserving observation
   and inhibiting control without auto-retry), evidence-based readiness
   (`DoryClient.readiness` / `SessionReadiness`), isolated
-  `InitializationTimingPolicy` (retaining 15 s / 10 s UDP defaults pending
-  hardware validation), and offline-only armed-inhibited attachment with zero
-  periodic `RC_CHANNELS_OVERRIDE` (unconditionally rejected on physical UDP).
-  Protocol disarm confirmation now enforces provisional minimums of 3
-  consecutive distinct, fresh, consistent disarmed heartbeats and a >= 1.0 s
-  post-ACK observation window that cannot be weakened via public configuration.
+  `InitializationTimingPolicy` (retaining `15.0 s` / `10.0 s` `legacy_fixed`
+  UDP defaults; `--timing-policy candidate` remains experimental/opt-in), and
+  `ARMED_INHIBITED` reconnection (`DoryClient.attach_armed_inhibited()` +
+  `resume_disarmed_initialization()`). Reconnecting to a freshly observed armed
+  vehicle with granted control acquisition emits zero periodic
+  `RC_CHANNELS_OVERRIDE` (including neutral vectors), inhibits movement, pitch,
+  lighting, and arming, allows explicit manual disarm with sustained protocol
+  confirmation (`>= 3` consecutive distinct, fresh, consistent disarmed
+  heartbeats and `>= 1.0 s` post-ACK), and reuses the existing HTTP grant to
+  return to `Ready/disarmed`. Connection-loss UI is simplified to one primary
+  **Reconnect (F5)** action while retaining **Observation only** inside the
+  connection dialog and preserving the live viewport during `Arming`,
+  `Disarming`, and `Transition pending`. Operator-reported repeated Windows
+  physical acceptance passed (firmware unknown); automatic connect-and-disarm
+  recovery remains disabled, and guaranteed physical stopping, firmware
+  fail-safe behavior, ownership exclusivity/release, and universal recovery
+  remain unestablished.
 - **Connection lifecycle and recovery containment:** Persistent Pilot window on
   unavailable vehicles, startup/initialization failure, and established-session
   loss; explicit **Retry Connection (F5)**, **Cancel / Disconnect (F6)**, and
