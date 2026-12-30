@@ -145,10 +145,10 @@ acquisition, evidence-based readiness, and motor-runtime attachment:
   remote ownership always remains `unknown`.
 - Normal motor transitions (`Arming`, `Disarming`, `Transition pending`) retain
   the live pilot viewport when connection and video remain healthy.
-- `InitializationTimingPolicy` retains `15.0 s` settle / `10.0 s` GCS-heartbeat
-  defaults (`legacy_fixed`). Shortened timing (`--timing-policy candidate`)
-  remains experimental and is not enabled by default pending separate operator
-  acceptance.
+- `InitializationTimingPolicy` enforces `legacy_fixed` `15.0 s` settle /
+  `10.0 s` GCS-heartbeat defaults on physical UDP sessions in `v0.1.0`. The
+  experimental `evidence_based_candidate()` policy is retained for offline
+  research only and is rejected on physical UDP sessions.
 
 ## Network configuration
 

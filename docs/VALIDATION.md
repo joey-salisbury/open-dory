@@ -119,9 +119,11 @@ crash-stop behavior, or guaranteed physical recovery.
 ## Operating limitations
 
 - **Initialization timing & experimental policy:** `initialize_control()`
-  retains `legacy_fixed` defaults (`15.0 s` settle + `10.0 s` GCS-heartbeat
-  wait on UDP). Shortened OEM-evidenced timing (`--timing-policy candidate`,
-  `0.2 s` / `2.0 s`) remains experimental and not accepted as default.
+  enforces `legacy_fixed` defaults (`15.0 s` settle + `10.0 s` GCS-heartbeat
+  wait on UDP) in `v0.1.0`. Unvalidated accelerated timing
+  (`InitializationTimingPolicy.evidence_based_candidate()`, or waits shortened
+  below the `15.0 s` / `10.0 s` defaults) is rejected on physical UDP sessions
+  and retained solely for offline research and future validation.
 - **Progressive connection & reconnection qualifications:** Separation of
   observation from explicit control acquisition (`denied` vs `ambiguous`),
   sustained protocol disarm confirmation (3 distinct fresh consistent disarmed

@@ -32,6 +32,8 @@ from open_dory.mavlink.parser import MavlinkMessage, MavlinkParser
 from open_dory.mavlink.requests import build_request, build_stream_request
 from open_dory.mavlink.telemetry import Heartbeat
 from open_dory.status import (
+    DEFAULT_UDP_GCS_HEARTBEAT_SECONDS,
+    DEFAULT_UDP_SETTLE_SECONDS,
     CapabilityStatus,
     ClientStatus,
     CloseReport,
@@ -949,6 +951,16 @@ class DoryClient:
         """
         _seconds(readiness_timeout, "readiness_timeout")
         policy = self._timing_policy if timing_policy is None else timing_policy
+        if (not self._simulated or self._transport is not None) and (
+            policy.mode != "legacy_fixed"
+            or policy.settle_seconds < DEFAULT_UDP_SETTLE_SECONDS
+            or policy.gcs_heartbeat_seconds < DEFAULT_UDP_GCS_HEARTBEAT_SECONDS
+        ):
+            raise SessionStateError(
+                "unvalidated accelerated initialization timing is unavailable on "
+                "physical UDP sessions in v0.1.0; legacy_fixed defaults "
+                f"({DEFAULT_UDP_SETTLE_SECONDS:.0f}s/{DEFAULT_UDP_GCS_HEARTBEAT_SECONDS:.0f}s) apply"
+            )
         with self._operation:
             if not authorize_control:
                 raise AuthorizationRequiredError("authorize_control=True required")

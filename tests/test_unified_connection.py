@@ -548,14 +548,37 @@ def test_initialization_timing_policy_retains_existing_defaults():
         InitializationTimingPolicy(version_timeout_seconds=0.0)
 
 
-def test_cli_timing_policy_defaults_to_legacy_and_accepts_candidate():
+def test_cli_exposes_no_accelerated_timing_flag_and_udp_rejects_shortened_policy():
     from open_dory.apps.pilot.app import build_parser
 
-    assert build_parser().parse_args([]).timing_policy == "legacy"
-    assert (
-        build_parser().parse_args(["--timing-policy", "candidate"]).timing_policy
-        == "candidate"
-    )
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--timing-policy", "candidate"])
+
+    udp_client = DoryClient(transport="udp", authorize_connect=True)
+    udp_client._state = "CONNECTED"
+    udp_client._native = True
+    try:
+        for policy in (
+            InitializationTimingPolicy.evidence_based_candidate(simulated=False),
+            InitializationTimingPolicy(
+                settle_seconds=0.2,
+                gcs_heartbeat_seconds=10.0,
+                mode="legacy_fixed",
+            ),
+            InitializationTimingPolicy(
+                settle_seconds=15.0,
+                gcs_heartbeat_seconds=2.0,
+                mode="legacy_fixed",
+            ),
+        ):
+            with pytest.raises(SessionStateError, match="legacy_fixed defaults"):
+                udp_client.initialize_control(
+                    authorize_control=True, timing_policy=policy
+                )
+        assert udp_client.status.initialization == "NOT_STARTED"
+        assert udp_client.status.acquisition == "not_attempted"
+    finally:
+        udp_client._state = "CLOSED"
 
 
 # ---------------------------------------------------------------------------

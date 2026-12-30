@@ -769,16 +769,6 @@ class SessionCoordinator(QObject):
             else bool(enhanced_telemetry)
         )
         timing_policy = None
-        if (
-            mode != "simulation"
-            and self._cli_args is not None
-            and getattr(self._cli_args, "timing_policy", "legacy") == "candidate"
-        ):
-            from open_dory.status import InitializationTimingPolicy
-
-            timing_policy = InitializationTimingPolicy.evidence_based_candidate(
-                simulated=False
-            )
         conn_holder: list[PilotConnection] = []
 
         def init_fn(

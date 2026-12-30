@@ -30,8 +30,9 @@ package publication are completed.
   `"denied"` rejection from `"ambiguous"` outcomes while preserving observation
   and inhibiting control without auto-retry), evidence-based readiness
   (`DoryClient.readiness` / `SessionReadiness`), isolated
-  `InitializationTimingPolicy` (retaining `15.0 s` / `10.0 s` `legacy_fixed`
-  UDP defaults; `--timing-policy candidate` remains experimental/opt-in), and
+  `InitializationTimingPolicy` (enforcing `15.0 s` / `10.0 s` `legacy_fixed`
+  UDP defaults in `v0.1.0`; experimental accelerated timing is unavailable on
+  physical UDP sessions and retained for offline research only), and
   `ARMED_INHIBITED` reconnection (`DoryClient.attach_armed_inhibited()` +
   `resume_disarmed_initialization()`). Reconnecting to a freshly observed armed
   vehicle with granted control acquisition emits zero periodic
