@@ -5,49 +5,17 @@ Use the included **graphical reference pilot** for live video and supervised
 keyboard/gamepad control, or build your own application. Not affiliated with or
 endorsed by CHASING.
 
-![OpenDory Pilot displaying live underwater video, vehicle telemetry, and local media capture controls during testing with a CHASING DORY.](docs/assets/pilot-hardware.png)
+![OpenDory Pilot displaying live underwater video, vehicle telemetry, and local media capture controls during testing with a CHASING DORY.](https://raw.githubusercontent.com/joey-salisbury/open-dory/main/docs/assets/pilot-hardware.png)
 
 ## Pilot your Dory
 
-> **IMPORTANT — Loss of communications & disabled recovery**
->
-> OpenDory is experimental software. During testing, the vehicle's thrusters
-> remained engaged when Wi-Fi was disconnected during armed operation and
-> following an earlier application failure.
->
-> **Critical defect — automatic recovery disabled:** In earlier physical
-> testing after Wi-Fi loss while disarmed, OpenDory's restricted
-> connect-and-disarm recovery (`F7` / `initialize_recovery()`) unexpectedly
-> engaged the physical thrusters while reporting **"Protocol disarm confirmed."**
-> Automatic connect-and-disarm recovery remains **disabled** across the SDK,
-> Qt Pilot, legacy Pilot, CLI (`--recovery-only`), and recovery dialog option.
->
-> **Validated manual reconnection:** The normal **Reconnect (F5)** workflow
-> has passed operator-reported repeated physical acceptance on Windows
-> (firmware unknown): reconnecting after Wi-Fi interruption while armed,
-> reacquiring control in an inhibited armed state (zero periodic RC output),
-> explicitly disarming with visually confirmed thruster stopping, returning to
-> normal piloting, and completing multiple loss-and-reconnect cycles. Normal
-> reconnection never automatically arms, disarms, or replays prior commands.
-> Guaranteed physical stopping, firmware fail-safe behavior, HTTP ownership
-> exclusivity/release, and universal recovery remain unestablished.
->
-> Do not assume that loss of Wi-Fi connectivity, application closure, or an
-> application crash will stop the vehicle. Although automatic stopping was
-> observed once following application termination, that does not establish
-> universal crash-stop behavior.
->
-> Operate under direct supervision, with people clear of the thrusters and an
-> independently usable means of safely intervening if communications are lost.
-> **Do not retrieve, handle, or disconnect the buoy-side tether on an actively
-> propelling Dory as an emergency stopping method** (wet electrical
-> disconnection is unverified and handling a propelling vehicle is hazardous).
-> Keep the official CHASING application available for fallback (demonstrated in
-> earlier testing, not repeated in the latest session). Do not rely exclusively
-> on either application as an emergency stopping mechanism.
->
-> See [operating limitations](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations)
-> for full safety qualifications.
+> **Important — Loss of communications:** If Wi-Fi drops or the app closes unexpectedly, the
+> Dory's thrusters may keep running. Restore Wi-Fi, select **Reconnect (F5)**,
+> and manually disarm; keep the official CHASING app available as a backup.
+> Reconnection and stopping are not guaranteed. Operate under direct
+> supervision, keep people clear of the thrusters, and do not handle or unplug
+> the vehicle while thrusters are running.
+> See [operating limitations](https://github.com/joey-salisbury/open-dory/blob/main/docs/VALIDATION.md#operating-limitations) for details.
 
 ### 1. Install before joining the Dory Wi-Fi
 
@@ -116,10 +84,10 @@ Permissions express operator intent, not authentication. Launch and connection
 do not arm the motors. UDP failure never falls back to simulation; there is no
 automatic reconnect. Live video displays progressively as soon as frames arrive
 while optional telemetry initialization finishes. Connection failures remain
-visible in the open window with **Retry Connection (F5)**, **Cancel /
-Disconnect (F6)**, and **Observe Vehicle State (F7)** (read-only reconnection
-that sends no HTTP control acquisition or propulsion commands). See
-[connection lifecycle and qualifications](docs/PILOT_CONNECTION.md).
+visible in the open window with **Reconnect (F5)** and **Cancel /
+Disconnect (F6)**. Observation-only connections remain available through the
+connection dialog. See
+[connection lifecycle and qualifications](https://github.com/joey-salisbury/open-dory/blob/main/docs/PILOT_CONNECTION.md).
 
 Keep the window focused. Wait for live video, a connected session and confirmed
 disarmed status. Center sticks and release pitch triggers/movement keys, then
@@ -194,7 +162,7 @@ opendory-pilot-legacy --transport memory --input gamepad --monitor-input --monit
 
 ## Source installation and other examples
 
-See [Pilot profiles and pitch adjustment](docs/PILOT_CONTROLS.md) for movement
+See [Pilot profiles and pitch adjustment](https://github.com/joey-salisbury/open-dory/blob/main/docs/PILOT_CONTROLS.md) for movement
 bounds, pitch sensitivity versus range, offline rehearsal and proposed supervised
 comparisons. Fine Control is the startup default; Y / M switches to Cruise.
 Acceptance remains an explicit commissioning profile, not the default or a
