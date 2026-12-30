@@ -5,23 +5,25 @@ with `opendory-pilot-qt` retained as a compatibility alias. The earlier SDL
 application remains available as `opendory-pilot-legacy` (`open-dory[video,piloting]`)
 for troubleshooting and regression testing.
 
-> **Qualification status — automatic recovery disabled:** During testing,
-> thrusters remained engaged when Wi-Fi was disconnected during armed operation
-> and following an earlier application failure. In subsequent physical testing
-> after Wi-Fi loss while **disarmed**, restricted recovery
+> **Qualification status — automatic recovery disabled; manual reconnect accepted:**
+> During testing, thrusters remained engaged when Wi-Fi was disconnected during
+> armed operation and following an earlier application failure. In earlier
+> physical testing after Wi-Fi loss while **disarmed**, restricted recovery
 > (`initialize_recovery()` / `F7`) unexpectedly engaged the physical thrusters
-> while reporting **"Protocol disarm confirmed."** That critical finding
-> supersedes earlier single-scenario R4 recovery acceptance. Automatic
-> connect-and-disarm recovery is now **disabled** and fails closed across the
-> SDK, Qt Pilot, legacy Pilot, `--recovery-only` CLI flag, and `F7` shortcut;
-> `F7` performs read-only **Observe Vehicle State** with no HTTP control
-> acquisition or outbound propulsion commands. Containment alone does not
-> resolve the live-propulsion release gate. In a separate earlier test (R5),
-> thrusters stopped automatically after Pilot termination without claiming
-> universal crash-stop behavior; official CHASING app fallback was
-> demonstrated in earlier testing (R6). HTTP control-grant exclusivity, remote
-> ownership release, and the initiating cause of connection loss remain
-> unresolved. See [operating limitations](VALIDATION.md#operating-limitations).
+> while reporting **"Protocol disarm confirmed."** Automatic
+> connect-and-disarm recovery remains **disabled** and fails closed across the
+> SDK, Qt Pilot, legacy Pilot, `--recovery-only` CLI flag, and connect dialog.
+>
+> The unified normal **Reconnect (F5)** workflow passed operator-reported
+> repeated physical acceptance on Windows (firmware unknown): normal connection
+> and arming, Wi-Fi interruption while armed, reconnection and control
+> reacquisition with controls inhibited (zero periodic RC output), explicit
+> manual disarm with visually confirmed thruster stopping, return to normal
+> piloting and rearming, multiple repeated loss-and-reconnect cycles, and the
+> simplified connection-loss screen. This does **not** establish guaranteed
+> physical stopping, universal crash-stop behavior, firmware fail-safe
+> behavior, HTTP control-grant exclusivity/release, or the initiating cause of
+> connection loss. See [operating limitations](VALIDATION.md#operating-limitations).
 
 ## Starting and authorizing a session
 
@@ -71,21 +73,24 @@ background worker outside the GUI/SDL event loop.
 
 | Action | Shortcut | Behavior |
 |---|---|---|
-| **Retry Connection** | `F5` | Start one new explicit session after prior teardown finishes; does not silently escalate observation into manual piloting |
+| **Reconnect** | `F5` | Re-establish the authorized session after prior teardown finishes (single primary action on connection loss) |
 | **Cancel / Disconnect** | `F6` | Cancel an in-flight attempt or disconnect a healthy session (attempting bounded normal disarm only when freshly observed armed) |
-| **Observe Vehicle State** | `F7` | Start a read-only observation reconnect using the current bind address (zero HTTP control acquisition, zero propulsion commands) |
 
 Key lifecycle states include `Not connected`, `Connecting`, `Initializing`,
-`Requesting telemetry`, `Observing`, `Ready/disarmed`, `Armed`, `Connection lost`,
-and `Connection failed`.
+`Requesting telemetry`, `Observing`, `Ready/disarmed`, `Arming`, `Armed`,
+`Disarming`, `Transition pending`, `Connection lost`, and `Connection failed`.
 
-- **Observation-only reconnection (`F7`):** Reconnects without acquiring HTTP
-  control or sending outbound MAVLink commands. Displays the fresh raw
-  heartbeat tuple `(base_mode, custom_mode, system_status)`, heartbeat age, and
-  freshness while explicitly stating that **physical thruster state is unknown
-  from telemetry alone**. Normal piloting controls remain disabled until the
-  operator explicitly authorizes a fresh normal session that passes the tested
-  disarmed initialization checks `(0, 2, 4)`.
+- **Connection-loss workflow (`Reconnect (F5)`):** On connection loss, Pilot
+  shows one primary **Reconnect (F5)** action matching the `F5` shortcut and
+  retains clear vehicle-state-unknown / possible continued-propulsion warnings.
+  When reconnecting to an already-armed vehicle `(128, 2, 4)` with a granted
+  HTTP control acquisition, Pilot enters `ARMED_INHIBITED` (zero periodic RC
+  output; movement, pitch, lighting, and arming disabled; ordinary **DISARM**
+  enabled). After explicit manual disarm completes sustained confirmation
+  (>= 3 distinct fresh consistent disarmed heartbeats and >= 1.0 s post-ACK),
+  Pilot reuses the existing HTTP grant to return to `Ready/disarmed` for
+  explicit arming. **Observation only** remains selectable inside **Connect to
+  Dory**.
 - **No automatic disarm recovery:** Any call to `initialize_recovery()`,
   `client.recovery.disarm()`, `PilotConnection.start(recovery=True)`,
   `SessionCoordinator.start_recovery()`, or `--recovery-only` fails closed
@@ -106,13 +111,44 @@ and `Connection failed`.
 
 ### Initialization timing
 
-`initialize_control()` currently includes 25 seconds of unconditional fixed
-waits (a 15 s settle wait and a 10 s GCS-heartbeat wait) within roughly 28 s
-total physical control initialization on UDP. When enhanced telemetry
-initialization is enabled, `configure_telemetry(profile="rich", skip_if_active=True)`
-can add roughly 30 s if the seven core telemetry types are not already actively
-streaming. Optional telemetry configuration failures do not block piloting while
-the session remains connected and control-initialized.
+`initialize_control()` isolates its waits inside `InitializationTimingPolicy`
+while retaining the existing defaults: 25 seconds of unconditional fixed waits
+(a 15 s settle wait and a 10 s GCS-heartbeat wait) within roughly 28 s total
+physical control initialization on UDP (accelerated to 0.03 s / 0.03 s on
+`memory`). These waits originated as experimental observation windows, not
+proven firmware prerequisites, and will remain unchanged until separately
+validated on hardware. When enhanced telemetry initialization is enabled,
+`configure_telemetry(profile="rich", skip_if_active=True)` can add roughly 30 s
+if the seven core telemetry types are not already actively streaming. Optional
+telemetry configuration failures do not block piloting while the session
+remains connected and control-initialized.
+
+### Progressive connection and Connect / Reconnect workflow
+
+Pilot presents a unified **Connect to Dory** / **Reconnect (F5)** flow that
+separates native connectivity, video/telemetry observation, explicit control
+acquisition, evidence-based readiness, and motor-runtime attachment:
+
+- If a physical UDP vehicle reports a fresh armed `(128, 2, 4)` heartbeat and
+  explicit HTTP control acquisition succeeds, Pilot attaches in
+  `ARMED_INHIBITED` mode (zero periodic `RC_CHANNELS_OVERRIDE`, including
+  neutral vectors; movement, pitch, lighting, and arming inhibited; explicit
+  manual **DISARM** enabled). After sustained protocol disarm confirmation
+  completes, Pilot reuses the existing HTTP grant to resume normal disarmed
+  initialization and return to `Ready/disarmed`.
+- If a physical UDP vehicle reports an unsupported heartbeat tuple, or if HTTP
+  control acquisition is **denied** (explicit rejection) or **ambiguous**
+  (timeout, cancel, malformed response, or socket error), Pilot preserves
+  read-only video and telemetry observation with controls inhibited rather than
+  closing the session or automatically retrying acquisition.
+- **Denied** and **ambiguous** ownership outcomes are reported distinctly, and
+  remote ownership always remains `unknown`.
+- Normal motor transitions (`Arming`, `Disarming`, `Transition pending`) retain
+  the live pilot viewport when connection and video remain healthy.
+- `InitializationTimingPolicy` enforces `legacy_fixed` `15.0 s` settle /
+  `10.0 s` GCS-heartbeat defaults on physical UDP sessions in `v0.1.0`. The
+  experimental `evidence_based_candidate()` policy is retained for offline
+  research only and is rejected on physical UDP sessions.
 
 ## Network configuration
 

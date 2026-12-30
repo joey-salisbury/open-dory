@@ -251,7 +251,7 @@ class FooterBar(QFrame):
 
         layout.addStretch(1)
 
-        self.retry_btn = QPushButton("Retry (F5)")
+        self.retry_btn = QPushButton("Reconnect (F5)")
         self.retry_btn.setObjectName("GhostButton")
         self.retry_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.retry_btn.clicked.connect(self.retry_requested.emit)
@@ -263,13 +263,11 @@ class FooterBar(QFrame):
         self.cancel_btn.clicked.connect(self.cancel_requested.emit)
         layout.addWidget(self.cancel_btn)
 
-        self.observe_btn = QPushButton("Observe (F7)")
+        self.observe_btn = QPushButton("Observe")
         self.observe_btn.setObjectName("GhostButton")
         self.observe_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.observe_btn.setToolTip(
-            "Observation-only reconnect (zero HTTP control acquisition or propulsion commands)."
-        )
         self.observe_btn.clicked.connect(self.observe_requested.emit)
+        self.observe_btn.hide()
         layout.addWidget(self.observe_btn)
 
         self.capture_error_btn = QPushButton("▲ Capture error")
@@ -325,7 +323,7 @@ class FooterBar(QFrame):
         else:
             cancel_label = "Disconnect (F6)"
         self.cancel_btn.setText(cancel_label)
-        self.observe_btn.setEnabled(view.can_observe)
+        self.observe_btn.setVisible(False)
         self.capture_error_btn.setVisible(bool(view.recording_error))
 
 
@@ -373,6 +371,7 @@ class DiagnosticsDrawer(QFrame):
             f"state={view.connection_state}  session={view.session_mode}  "
             f"phase={view.transition_phase}  hb={view.heartbeat_tuple}  "
             f"observed_armed={view.observed_armed}  "
+            f"acq={view.acquisition_outcome}  "
             f"fresh={view.fresh}  revoked={view.revoked}  inhibited={view.movement_inhibited}",
             f"telemetry_init={init_txt}",
             f"observed_types={types_txt}",

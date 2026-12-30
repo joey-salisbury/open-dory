@@ -17,10 +17,18 @@ class PilotConnection:
     """Serialize attempts and teardown, keeping blocking work off the SDL thread."""
 
     def __init__(
-        self, args: Any, profile: Any, create: Any, initialize: Any, prepare: Any
+        self,
+        args: Any,
+        profile: Any,
+        create: Any,
+        initialize: Any,
+        prepare: Any,
+        *,
+        resume_after_disarm: Any = None,
     ) -> None:
         self.args, self.profile = args, profile
         self.create, self.initialize, self.prepare = create, initialize, prepare
+        self.resume_after_disarm = resume_after_disarm
         self.client: Any = None
         self.video: Any = None
         self.state = "Not connected"
@@ -33,6 +41,8 @@ class PilotConnection:
         self.session_ready = False
         self.recovery = False
         self.observation_only = False
+        self.armed_inhibited = False
+        self.control_inhibited_reason = ""
         self.history: list[dict[str, Any]] = []
         self.result: dict[str, Any] = {}
         self.cleanup_errors: list[str] = []
@@ -87,6 +97,8 @@ class PilotConnection:
             self.session_ready = False
             self.recovery = False
             self.observation_only = observation_only
+            self.armed_inhibited = False
+            self.control_inhibited_reason = ""
             self.result = {}
             self.binding = {}
             self.fault.clear()
@@ -197,26 +209,111 @@ class PilotConnection:
                 authorize_led=self.args.authorize_led
                 or self.args.transport == "memory",
             )
-            with self.lock:
-                if self.stop.is_set():
+            if self.observation_only:
+                # Progressive init preserved read-only observation when control
+                # acquisition was denied/ambiguous or armed UDP state was seen.
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    established = self.session_ready = True
+                    self.state = "Observing"
+                while not self.stop.wait(0.05):
+                    if self.fault.is_set():
+                        raise RuntimeError(self.fault_reason)
+                    if client.status.state == "FAILED":
+                        raise RuntimeError(client.status.last_error)
+                    age = client.status.heartbeat_age
+                    self.state = (
+                        "Observing"
+                        if age is not None and age <= 3.0
+                        else "Connection lost"
+                    )
+                return
+            if self.armed_inhibited:
+                # Private hardware-validation candidate: reconnected to an
+                # armed vehicle with movement/pitch/LED/arm inhibited and zero
+                # periodic RC transmission. Operator may explicitly disarm;
+                # once sustained protocol disarm confirms (0, 2, 4), resume
+                # normal disarmed initialization without auto-arming or replay.
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    established = self.session_ready = True
+                    self.state = "Armed"
+                resumed = False
+                while not self.stop.wait(0.02):
+                    if self.fault.is_set():
+                        raise RuntimeError(self.fault_reason)
+                    if client.status.state == "FAILED":
+                        raise RuntimeError(client.status.last_error)
+                    state = client.motors.status
+                    if state.transition.phase == "DISARMING":
+                        self.state = "Disarming"
+                    elif state.transition.phase == "ARMING":
+                        self.state = "Arming"
+                    elif state.observed_armed is True:
+                        self.state = "Armed"
+                    elif (
+                        state.transition.phase == "DISARMED"
+                        and state.transition.disarm_outcome == "confirmed_disarmed"
+                        and state.fresh
+                        and state.observed_armed is False
+                    ):
+                        if self.resume_after_disarm is not None:
+                            with self.lock:
+                                if self.stop.is_set():
+                                    return
+                                self.session_ready = False
+                                self.state = "Initializing"
+                            self.resume_after_disarm(
+                                client,
+                                self.profile.runtime_control,
+                                authorize_led=self.args.authorize_led
+                                or self.args.transport == "memory",
+                            )
+                            with self.lock:
+                                if self.stop.is_set():
+                                    return
+                                self.armed_inhibited = False
+                                self.session_ready = True
+                                self.state = "Ready/disarmed"
+                            resumed = True
+                            break
+                        self.state = "Ready/disarmed"
+                    elif not state.fresh:
+                        self.state = "Connection lost"
+                    else:
+                        self.state = "Transition pending"
+                if not resumed:
                     return
-                established = self.session_ready = True
-                self.state = "Ready/disarmed"
+            else:
+                with self.lock:
+                    if self.stop.is_set():
+                        return
+                    established = self.session_ready = True
+                    self.state = "Ready/disarmed"
             while not self.stop.wait(0.02):
                 if self.fault.is_set():
                     raise RuntimeError(self.fault_reason)
                 if client.status.state == "FAILED":
                     raise RuntimeError(client.status.last_error)
                 state = client.motors.status
-                self.state = (
-                    "Armed"
-                    if state.observed_armed is True
-                    else (
-                        "Ready/disarmed"
-                        if state.fresh and state.observed_armed is False
-                        else "Connection lost"
-                    )
-                )
+                if state.transition.phase == "DISARMING":
+                    self.state = "Disarming"
+                elif state.transition.phase == "ARMING":
+                    self.state = "Arming"
+                elif state.observed_armed is True:
+                    self.state = "Armed"
+                elif (
+                    state.fresh
+                    and state.observed_armed is False
+                    and state.transition.phase == "DISARMED"
+                ):
+                    self.state = "Ready/disarmed"
+                elif state.fresh and state.observed_armed is False:
+                    self.state = "Transition pending"
+                else:
+                    self.state = "Connection lost"
         except Exception as exc:
             if not self.stop.is_set():
                 self.state = "Connection lost" if established else "Connection failed"

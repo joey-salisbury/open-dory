@@ -50,7 +50,7 @@ def startup(monkeypatch):
     client._native = True
     obtain = MagicMock()
     version = MagicMock(return_value="version result")
-    monkeypatch.setattr("open_dory.control.obtain_control", obtain)
+    monkeypatch.setattr("open_dory.control.acquire_control_role", obtain)
     monkeypatch.setattr(client, "_request_version", version)
     monkeypatch.setattr(client, "_wait", lambda seconds: None)
     yield client, now, obtain, version

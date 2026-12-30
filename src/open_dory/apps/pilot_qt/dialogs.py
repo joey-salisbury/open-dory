@@ -45,9 +45,8 @@ _MAPPINGS = (
     ("Arm (disarmed) / Disarm (armed)", "Start", "Enter"),
     ("Explicit disarm", "B (or Esc)", "Escape"),
     ("Toggle lighting (commanded)", "A", "L"),
-    ("Retry connection", "—", "F5"),
+    ("Reconnect", "—", "F5"),
     ("Cancel / Disconnect", "—", "F6"),
-    ("Observe vehicle state (read-only)", "—", "F7"),
     ("Fullscreen toggle", "—", "F11 (or double-click video)"),
 )
 
@@ -186,10 +185,13 @@ class ConnectDialog(QDialog):
         self.manual_warning_title.setObjectName("SafetyWarningTitle")
         self.manual_warning_label = QLabel(
             "Thrusters may remain engaged if communications are lost. "
-            "Automatic disarm recovery is disabled pending safety validation. "
-            "Maintain direct supervision and an independent means of intervention. "
-            "Do not retrieve, handle, or disconnect the tether on an actively "
-            "propelling Dory to stop it."
+            "Automatic disarm recovery is disabled. Reconnecting to an armed "
+            "vehicle inhibits movement, pitch, lighting, and arming pending "
+            "physical validation; use DISARM (B / Esc) to request manual disarm. "
+            "If control acquisition is denied or ambiguous, observation stays "
+            "active with controls inhibited. Maintain direct supervision and an "
+            "independent means of intervention. Do not retrieve, handle, or "
+            "disconnect the tether on an actively propelling Dory to stop it."
         )
         self.manual_warning_label.setObjectName("SafetyWarningBody")
         self.manual_warning_label.setWordWrap(True)

@@ -15,16 +15,22 @@ endorsed by CHASING.
 > remained engaged when Wi-Fi was disconnected during armed operation and
 > following an earlier application failure.
 >
-> **Critical defect — automatic recovery disabled:** In subsequent physical
+> **Critical defect — automatic recovery disabled:** In earlier physical
 > testing after Wi-Fi loss while disarmed, OpenDory's restricted
 > connect-and-disarm recovery (`F7` / `initialize_recovery()`) unexpectedly
 > engaged the physical thrusters while reporting **"Protocol disarm confirmed."**
-> That supersedes earlier single-scenario recovery acceptance. Automatic
-> connect-and-disarm recovery is now **disabled** across the SDK, Qt Pilot,
-> legacy Pilot, CLI (`--recovery-only`), and `F7` shortcut, and replaced with
-> read-only **Observe Vehicle State (F7)** (zero HTTP control acquisition and
-> zero outbound propulsion commands). Containment alone does not resolve the
-> live-propulsion release gate.
+> Automatic connect-and-disarm recovery remains **disabled** across the SDK,
+> Qt Pilot, legacy Pilot, CLI (`--recovery-only`), and recovery dialog option.
+>
+> **Validated manual reconnection:** The normal **Reconnect (F5)** workflow
+> has passed operator-reported repeated physical acceptance on Windows
+> (firmware unknown): reconnecting after Wi-Fi interruption while armed,
+> reacquiring control in an inhibited armed state (zero periodic RC output),
+> explicitly disarming with visually confirmed thruster stopping, returning to
+> normal piloting, and completing multiple loss-and-reconnect cycles. Normal
+> reconnection never automatically arms, disarms, or replays prior commands.
+> Guaranteed physical stopping, firmware fail-safe behavior, HTTP ownership
+> exclusivity/release, and universal recovery remain unestablished.
 >
 > Do not assume that loss of Wi-Fi connectivity, application closure, or an
 > application crash will stop the vehicle. Although automatic stopping was

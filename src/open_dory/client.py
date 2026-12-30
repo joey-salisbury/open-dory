@@ -23,6 +23,7 @@ from open_dory import telemetry as typed
 from open_dory.exceptions import (
     AuthorizationRequiredError,
     ConnectionLostError,
+    ControlAcquisitionError,
     SessionStateError,
     ShutdownError,
     TimeoutError,
@@ -31,13 +32,18 @@ from open_dory.mavlink.parser import MavlinkMessage, MavlinkParser
 from open_dory.mavlink.requests import build_request, build_stream_request
 from open_dory.mavlink.telemetry import Heartbeat
 from open_dory.status import (
+    DEFAULT_UDP_GCS_HEARTBEAT_SECONDS,
+    DEFAULT_UDP_SETTLE_SECONDS,
     CapabilityStatus,
     ClientStatus,
     CloseReport,
+    ControlAcquisitionResult,
     InitializationResult,
+    InitializationTimingPolicy,
     LedResult,
     Parameter,
     ParameterInventory,
+    SessionReadiness,
     TelemetryConfiguration,
     VersionInfo,
 )
@@ -227,6 +233,12 @@ class DoryClient:
         self._observation_counts: dict[str, int] = {}
         self._heartbeat: Optional[MavlinkMessage] = None
         self._last_heartbeat_state: Optional[tuple[Any, Any, Any]] = None
+        self._consistent_heartbeat_count = 0
+        self._acquisition_attempted = False
+        self._acquisition_reason = ""
+        self._timing_policy = InitializationTimingPolicy.for_transport(
+            simulated=self._simulated
+        )
         self._responses: list[MavlinkMessage] = []
         self._request_started: Optional[float] = None
         self._request_kind: Optional[str] = None
@@ -254,6 +266,49 @@ class DoryClient:
         """Requested/actual local bindings; video is not interface-restricted."""
         with self._condition:
             return MappingProxyType(dict(self._binding))
+
+    @property
+    def timing_policy(self) -> InitializationTimingPolicy:
+        """Return the isolated initialization timing policy for this client."""
+        return self._timing_policy
+
+    @property
+    def readiness(self) -> SessionReadiness:
+        """Return evidence-based readiness separated from actuation authority."""
+        with self._condition:
+            now = time.monotonic()
+            hb = self._heartbeat
+            hb_tuple: Optional[tuple[int, int, int]] = None
+            hb_age: Optional[float] = None
+            hb_fresh = False
+            if hb is not None:
+                f = hb.fields
+                hb_tuple = (
+                    int(f["base_mode"]),
+                    int(f["custom_mode"]),
+                    int(f["system_status"]),
+                )
+                hb_age = max(0.0, now - hb.received_at)
+                hb_fresh = self._state == "CONNECTED" and hb_age <= self._freshness
+            armed_inhibited_eligible = (
+                self._state == "CONNECTED"
+                and hb_fresh
+                and hb_tuple == (128, 2, 4)
+                and self._acquisition == "granted"
+                and self._motor is None
+            )
+            return SessionReadiness(
+                connected=self._state == "CONNECTED",
+                heartbeat_tuple=hb_tuple,
+                heartbeat_age=hb_age,
+                heartbeat_fresh=hb_fresh,
+                consistent_heartbeat_count=self._consistent_heartbeat_count,
+                acquisition=self._acquisition,
+                remote_ownership="unknown",
+                initialization=self._initialization,
+                armed_inhibited_eligible=armed_inhibited_eligible,
+                timing_policy=self._timing_policy,
+            )
 
     @property
     def status(self) -> ClientStatus:
@@ -422,7 +477,13 @@ class DoryClient:
                 and (message.system_id, message.component_id) != (1, 1)
                 and message.msg_name == "HEARTBEAT"
                 and self._initialization
-                in ("INITIALIZING", "READY", "RECOVERY_INITIALIZING", "RECOVERY_READY")
+                in (
+                    "INITIALIZING",
+                    "READY",
+                    "ARMED_INHIBITED",
+                    "RECOVERY_INITIALIZING",
+                    "RECOVERY_READY",
+                )
             ):
                 self._fail("vehicle identity changed on active endpoint")
                 return
@@ -473,9 +534,13 @@ class DoryClient:
                         self._initialization,
                     )
                     self._last_heartbeat_state = hb_state
+                    self._consistent_heartbeat_count = 1
+                else:
+                    self._consistent_heartbeat_count += 1
                 if self._initialization in (
                     "INITIALIZING",
                     "READY",
+                    "ARMED_INHIBITED",
                     "RECOVERY_INITIALIZING",
                     "RECOVERY_READY",
                 ) and (
@@ -623,7 +688,11 @@ class DoryClient:
                         self._state = "CONNECTED"
                         self._log.info("native session accepted")
                         self._condition.notify_all()
-                    if self._initialization in ("READY", "RECOVERY_READY"):
+                    if self._initialization in (
+                        "READY",
+                        "ARMED_INHIBITED",
+                        "RECOVERY_READY",
+                    ):
                         self._ready()
                 if self._peer is not None:
                     datagrams = [(frame, _PEER) for frame in self._peer.poll(now)]
@@ -748,24 +817,150 @@ class DoryClient:
                 self._require_connected()
                 self._condition.wait(min(0.1, deadline - time.monotonic()))
 
+    def _wait_for_fresh_heartbeat(
+        self, readiness_timeout: float, *, require_disarmed: bool
+    ) -> tuple[Any, Any, Any]:
+        """Wait for a fresh vehicle heartbeat under ``self._condition``."""
+        deadline = time.monotonic() + readiness_timeout
+        while True:
+            self._require_connected()
+            now = time.monotonic()
+            if self._heartbeat is not None:
+                f = self._heartbeat.fields
+                hb_state = (
+                    f.get("base_mode"),
+                    f.get("custom_mode"),
+                    f.get("system_status"),
+                )
+                if require_disarmed and hb_state != (0, 2, 4):
+                    self._log.warning(
+                        "initialize_control rejected vehicle state hb=%s",
+                        hb_state,
+                    )
+                    raise SessionStateError(
+                        "vehicle not in tested disarmed initialization "
+                        f"state: {hb_state}"
+                    )
+            remaining = deadline - now
+            if remaining <= 0:
+                raise TimeoutError(
+                    "fresh expected heartbeat unavailable before readiness timeout"
+                )
+            if (
+                self._heartbeat is not None
+                and now - self._heartbeat.received_at <= self._freshness
+            ):
+                return (
+                    self._heartbeat.fields.get("base_mode"),
+                    self._heartbeat.fields.get("custom_mode"),
+                    self._heartbeat.fields.get("system_status"),
+                )
+            self._condition.wait(remaining)
+
+    def acquire_control(
+        self,
+        *,
+        authorize_control: bool = False,
+        readiness_timeout: float = 5.0,
+    ) -> ControlAcquisitionResult:
+        """Explicitly attempt HTTP control acquisition once while preserving observation.
+
+        Returns ``outcome="granted"``, ``"denied"``, or ``"ambiguous"``.
+        Explicit rejection sets ``"denied"``; uncertain, malformed, cancelled,
+        or timed-out outcomes set ``"ambiguous"``. When denied or ambiguous,
+        the session stays ``CONNECTED`` for read-only observation and inhibits
+        control without retrying acquisition or assuming ownership release.
+        """
+        _seconds(readiness_timeout, "readiness_timeout")
+        with self._operation:
+            if not authorize_control:
+                raise AuthorizationRequiredError("authorize_control=True required")
+            with self._condition:
+                self._require_connected()
+                if self._acquisition_attempted:
+                    raise SessionStateError(
+                        "control acquisition already attempted on this session; "
+                        "no automatic retry"
+                    )
+                self._wait_for_fresh_heartbeat(
+                    readiness_timeout, require_disarmed=False
+                )
+                self._acquisition_attempted = True
+                self._acquisition = "ambiguous"
+                self._acquisition_reason = ""
+                self._http_done.clear()
+            if self._simulated:
+                with self._condition:
+                    self._http_done.set()
+                    self._require_connected()
+                    self._acquisition = "granted"
+                    return ControlAcquisitionResult(
+                        outcome="granted",
+                        remote_ownership="unknown",
+                        simulated=True,
+                    )
+            from open_dory.control import acquire_control_role
+
+            try:
+                acquire_control_role(self._stop, self._bind)
+            except ControlAcquisitionError as exc:
+                with self._condition:
+                    if self._state == "CONNECTED":
+                        self._acquisition = exc.outcome
+                        self._acquisition_reason = str(exc)
+                self._log.warning(
+                    "control acquisition %s (observation preserved): %s",
+                    exc.outcome,
+                    exc,
+                )
+                return ControlAcquisitionResult(
+                    outcome=exc.outcome,
+                    remote_ownership="unknown",
+                    reason=str(exc),
+                    simulated=False,
+                )
+            finally:
+                self._http_done.set()
+            with self._condition:
+                self._require_connected()
+                self._acquisition = "granted"
+                self._acquisition_reason = ""
+            return ControlAcquisitionResult(
+                outcome="granted",
+                remote_ownership="unknown",
+                simulated=False,
+            )
+
     def initialize_control(
         self,
         *,
         authorize_control: bool = False,
         authorize_led: bool = False,
         readiness_timeout: float = 5.0,
+        timing_policy: Optional[InitializationTimingPolicy] = None,
     ) -> InitializationResult:
         """Explicitly obtain role and initialize supported processing, once/session.
 
-        Waits up to readiness_timeout seconds for a fresh expected heartbeat,
-        whether initially absent or stale, before any HTTP/MAVLink acquisition.
-        The positive finite budget starts after operation-lock acquisition;
-        close, identity/state change and connection loss cancel it. No retry.
-        Then blocks approximately 25 seconds on UDP before the version request.
-        Memory timing is accelerated. Neither result establishes exclusive remote
-        ownership. Failed/ambiguous initialization cannot be retried on this client.
+        Waits up to readiness_timeout seconds for a fresh expected disarmed
+        heartbeat ``(0, 2, 4)`` before any HTTP/MAVLink acquisition (if not
+        already acquired via ``acquire_control()``). Uses the isolated
+        ``InitializationTimingPolicy`` (retaining the 15 s settle and 10 s
+        GCS-heartbeat defaults on UDP; accelerated on memory). Neither result
+        establishes exclusive remote ownership. Failed/ambiguous initialization
+        cannot be retried on this client.
         """
         _seconds(readiness_timeout, "readiness_timeout")
+        policy = self._timing_policy if timing_policy is None else timing_policy
+        if (not self._simulated or self._transport is not None) and (
+            policy.mode != "legacy_fixed"
+            or policy.settle_seconds < DEFAULT_UDP_SETTLE_SECONDS
+            or policy.gcs_heartbeat_seconds < DEFAULT_UDP_GCS_HEARTBEAT_SECONDS
+        ):
+            raise SessionStateError(
+                "unvalidated accelerated initialization timing is unavailable on "
+                "physical UDP sessions in v0.1.0; legacy_fixed defaults "
+                f"({DEFAULT_UDP_SETTLE_SECONDS:.0f}s/{DEFAULT_UDP_GCS_HEARTBEAT_SECONDS:.0f}s) apply"
+            )
         with self._operation:
             if not authorize_control:
                 raise AuthorizationRequiredError("authorize_control=True required")
@@ -775,71 +970,194 @@ class DoryClient:
                     raise SessionStateError("initialization already attempted")
                 self._initialization = "INITIALIZING"
             try:
-                deadline = time.monotonic() + readiness_timeout
                 with self._condition:
-                    while True:
-                        self._require_connected()
-                        now = time.monotonic()
-                        if self._heartbeat is not None:
-                            f = self._heartbeat.fields
-                            hb_state = (
-                                f.get("base_mode"),
-                                f.get("custom_mode"),
-                                f.get("system_status"),
-                            )
-                            if hb_state != (0, 2, 4):
-                                self._log.warning(
-                                    "initialize_control rejected vehicle state hb=%s",
-                                    hb_state,
-                                )
-                                raise SessionStateError(
-                                    "vehicle not in tested disarmed initialization "
-                                    f"state: {hb_state}"
-                                )
-                        remaining = deadline - now
-                        if remaining <= 0:
-                            raise TimeoutError(
-                                "fresh expected heartbeat unavailable before "
-                                "readiness timeout"
-                            )
-                        if (
-                            self._heartbeat is not None
-                            and now - self._heartbeat.received_at <= self._freshness
-                        ):
-                            break
-                        self._condition.wait(remaining)
+                    self._wait_for_fresh_heartbeat(
+                        readiness_timeout, require_disarmed=True
+                    )
                     self._ready()
-                    self._acquisition = "ambiguous"
-                    self._http_done.clear()
-                if not self._simulated:
-                    from open_dory.control import obtain_control
+                    already_granted = self._acquisition == "granted"
+                    if not already_granted:
+                        if self._acquisition_attempted:
+                            raise ControlAcquisitionError(
+                                (
+                                    self._acquisition
+                                    if self._acquisition in ("denied", "ambiguous")
+                                    else "ambiguous"
+                                ),
+                                self._acquisition_reason
+                                or f"control acquisition previously {self._acquisition}",
+                            )
+                        self._acquisition_attempted = True
+                        self._acquisition = "ambiguous"
+                        self._http_done.clear()
+                if not already_granted:
+                    if not self._simulated:
+                        from open_dory.control import acquire_control_role
 
-                    try:
-                        obtain_control(self._stop, self._bind)
-                    finally:
+                        try:
+                            acquire_control_role(self._stop, self._bind)
+                        except ControlAcquisitionError as exc:
+                            with self._condition:
+                                self._acquisition = exc.outcome
+                                self._acquisition_reason = str(exc)
+                            raise
+                        finally:
+                            self._http_done.set()
+                    else:
                         self._http_done.set()
-                else:
-                    self._http_done.set()
-                with self._condition:
-                    self._require_connected()
-                    self._acquisition = "granted"
-                self._wait(0.03 if self._simulated else 15.0)
+                    with self._condition:
+                        self._require_connected()
+                        self._acquisition = "granted"
+                self._wait(policy.settle_seconds)
                 with self._condition:
                     self._heartbeat_until = time.monotonic() + (
-                        0.1 if self._simulated else 11.0
+                        0.1
+                        if self._simulated and policy.gcs_heartbeat_seconds <= 0.1
+                        else policy.gcs_heartbeat_seconds + 1.0
                     )
-                self._wait(0.03 if self._simulated else 10.0)
-                version = self._request_version(5.0)
+                self._wait(policy.gcs_heartbeat_seconds)
+                version = self._request_version(policy.version_timeout_seconds)
                 with self._condition:
                     self._require_connected()
                     self._initialization = "READY"
                     self._led_authorized = authorize_led
+                    self._timing_policy = policy
                 return InitializationResult(self._simulated, self._acquisition, version)
             except Exception as exc:
                 with self._condition:
                     if self._state not in ("CLOSING", "CLOSED"):
                         self._fail(f"initialization failed: {exc}")
                 raise
+
+    def attach_armed_inhibited(
+        self,
+        config: Optional[Any] = None,
+        *,
+        authorize_propulsion: bool = False,
+    ) -> None:
+        """Attach armed-inhibited runtime for explicit manual disarm.
+
+        Private hardware-validation candidate: supports both ``memory`` and
+        authorized ``udp`` sessions when HTTP control acquisition has already
+        succeeded (``acquisition == "granted"``) and the vehicle reports a fresh
+        supported armed heartbeat ``(128, 2, 4)``. Never emits periodic
+        ``RC_CHANNELS_OVERRIDE`` (including neutral vectors), never arms, never
+        auto-disarms, and never replays prior commands. Movement, pitch,
+        lighting, and arming remain inhibited until explicit manual disarm
+        confirms and ``resume_disarmed_initialization()`` completes.
+        """
+        from open_dory._motor_public import ContinuousRuntime
+        from open_dory.motors import ControlConfig
+
+        if config is not None and not isinstance(config, ControlConfig):
+            raise ValueError("ControlConfig required")
+        if authorize_propulsion is not True:
+            raise AuthorizationRequiredError(
+                "explicit propulsion authorization required"
+            )
+        if not self._operation.acquire(blocking=False):
+            raise SessionStateError("another operation is active")
+        try:
+            with self._condition:
+                self._require_connected()
+                if self._acquisition != "granted":
+                    raise SessionStateError(
+                        "explicit control acquisition required before attachment"
+                    )
+                if self._motor is not None or not self._outbound.empty():
+                    raise SessionStateError(
+                        "motor runtime already selected/work pending"
+                    )
+                if (
+                    self._heartbeat is None
+                    or time.monotonic() - self._heartbeat.received_at > self._freshness
+                ):
+                    raise ConnectionLostError(
+                        "fresh vehicle heartbeat required for armed-inhibited attachment"
+                    )
+                f = self._heartbeat.fields
+                hb_state = (
+                    f.get("base_mode"),
+                    f.get("custom_mode"),
+                    f.get("system_status"),
+                )
+                if hb_state != (128, 2, 4):
+                    raise SessionStateError(
+                        f"armed-inhibited attachment requires fresh armed state (128, 2, 4), got {hb_state}"
+                    )
+                runtime = ContinuousRuntime(
+                    config or ControlConfig(),
+                    authorize=authorize_propulsion,
+                    armed_inhibited=True,
+                )
+                runtime.observed_at = self._heartbeat.received_at
+                runtime.freshness = self._freshness
+                runtime.led = self._retained_led
+                self.motors._runtime = runtime
+                self._motor = runtime
+                self._initialization = "ARMED_INHIBITED"
+                self._heartbeat_until = 0.0
+                self._led_authorized = False
+        finally:
+            self._operation.release()
+
+    def resume_disarmed_initialization(
+        self,
+        *,
+        authorize_led: bool = False,
+        readiness_timeout: float = 5.0,
+        timing_policy: Optional[InitializationTimingPolicy] = None,
+    ) -> InitializationResult:
+        """Finish normal disarmed initialization after confirmed manual disarm.
+
+        Reuses the already-granted HTTP control acquisition without repeating
+        acquisition, automatically arming, or replaying prior commands.
+        """
+        _seconds(readiness_timeout, "readiness_timeout")
+        with self._condition:
+            self._require_connected()
+            if self._initialization != "ARMED_INHIBITED":
+                raise SessionStateError(
+                    "session is not in armed-inhibited attachment state"
+                )
+            if self._acquisition != "granted":
+                raise SessionStateError("control acquisition grant required")
+            motor = self._motor
+            if (
+                motor is None
+                or not motor.armed_inhibited
+                or motor.revoked
+                or motor.phase != "DISARMED"
+                or motor.disarm_outcome != "confirmed_disarmed"
+            ):
+                raise SessionStateError(
+                    "confirmed sustained protocol disarm required before resuming "
+                    "normal initialization"
+                )
+            if (
+                self._heartbeat is None
+                or time.monotonic() - self._heartbeat.received_at > self._freshness
+            ):
+                raise ConnectionLostError("fresh disarmed heartbeat required")
+            f = self._heartbeat.fields
+            hb_state = (
+                f.get("base_mode"),
+                f.get("custom_mode"),
+                f.get("system_status"),
+            )
+            if hb_state != (0, 2, 4):
+                raise SessionStateError(
+                    f"normal initialization requires disarmed state (0, 2, 4), got {hb_state}"
+                )
+            self._motor = None
+            self.motors._runtime = None
+            self._initialization = "NOT_STARTED"
+        return self.initialize_control(
+            authorize_control=True,
+            authorize_led=authorize_led,
+            readiness_timeout=readiness_timeout,
+            timing_policy=timing_policy,
+        )
 
     def initialize_recovery(
         self, *, authorize_disarm: bool = False, readiness_timeout: float = 5.0
@@ -1156,7 +1474,13 @@ class DoryClient:
         finally:
             self._operation.release()
 
-    def _start_public_motor(self, config: Any, authorize: bool) -> None:
+    def _start_public_motor(
+        self,
+        config: Any,
+        authorize: bool,
+        *,
+        allow_armed_attach: bool = False,
+    ) -> None:
         from open_dory._motor_public import ContinuousRuntime
 
         if not self._operation.acquire(blocking=False):
@@ -1168,14 +1492,29 @@ class DoryClient:
                     raise SessionStateError(
                         "motor runtime already selected/work pending"
                     )
-                if self._heartbeat is None or self._heartbeat.fields["base_mode"] != 0:
+                if self._heartbeat is None:
+                    raise SessionStateError("motor entry requires fresh heartbeat")
+                base_mode = self._heartbeat.fields["base_mode"]
+                if base_mode != 0 and not (
+                    allow_armed_attach
+                    and base_mode == 128
+                    and self._acquisition == "granted"
+                ):
                     raise SessionStateError("motor entry requires disarmed vehicle")
-                runtime = ContinuousRuntime(config, authorize=authorize)
+                armed_inhibited = bool(allow_armed_attach and base_mode == 128)
+                runtime = ContinuousRuntime(
+                    config,
+                    authorize=authorize,
+                    armed_inhibited=armed_inhibited,
+                )
                 runtime.observed_at = self._heartbeat.received_at
                 runtime.freshness = self._freshness
                 runtime.led = self._retained_led
                 self.motors._runtime = runtime
                 self._motor = runtime
+                if armed_inhibited:
+                    self._initialization = "ARMED_INHIBITED"
+                    self._led_authorized = False
                 self._heartbeat_until = 0.0
         finally:
             self._operation.release()

@@ -39,3 +39,18 @@ class TimeoutError(DorySDKError):
 
 class NotImplementedError(DorySDKError):
     """Raised when a feature is planned but not yet implemented."""
+
+
+class ControlAcquisitionError(DorySDKError):
+    """Control role acquisition failed without closing observation.
+
+    ``outcome`` is ``"denied"`` only when the vehicle response explicitly
+    rejected acquisition; uncertain, malformed, cancelled, or timed-out
+    outcomes are always classified as ``"ambiguous"``.
+    """
+
+    def __init__(self, outcome: str, message: str) -> None:
+        if outcome not in ("denied", "ambiguous"):
+            raise ValueError("outcome must be denied or ambiguous")
+        super().__init__(message)
+        self.outcome = outcome

@@ -475,8 +475,10 @@ def test_stale_video_and_failure_states_in_viewport(tmp_path):
     assert not viewport.state_card.isHidden()
     assert "UNKNOWN" in viewport.state_card.warning.text()
     assert not viewport.state_card.retry_btn.isHidden()
-    assert not viewport.state_card.observe_btn.isHidden()
-    assert "Observe" in viewport.state_card.observe_btn.text()
+    assert viewport.state_card.retry_btn.text() == "Reconnect (F5)"
+    assert viewport.state_card.connect_btn.isHidden()
+    assert viewport.state_card.simulate_btn.isHidden()
+    assert viewport.state_card.observe_btn.isHidden()
     viewport.close()
 
 
@@ -1590,8 +1592,15 @@ def test_observation_only_reconnect_and_state_card_stability(monkeypatch, tmp_pa
         card.update_state(coord.current_view)
         assert card.update_state(ticked) is False
 
-        # 2. Reconnect read-only via Observe Vehicle State (F7) button.
-        _human_click(app, card.observe_btn, hold_seconds=0.12)
+        # 2. Simplified connection-loss card hides separate F7/simulation buttons.
+        assert card.observe_btn.isHidden()
+        assert card.simulate_btn.isHidden()
+        assert window.footer.observe_btn.isHidden()
+        assert not card.retry_btn.isHidden()
+        assert card.retry_btn.text() == "Reconnect (F5)"
+
+        # Observation-only mode remains accessible through the ordinary flow.
+        assert coord.start_observation()
         _wait_until(
             app,
             lambda: coord.current_view.connection_state == "Observing"

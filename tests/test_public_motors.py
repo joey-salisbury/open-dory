@@ -263,6 +263,12 @@ def test_uncertain_pending_arm_disarm_never_auto_rearms():
     r.tick(lambda kind, axes: axes)
     r.observe("COMMAND_ACK", {"command": 400, "result": 0}, now[0])
     r.observe("HEARTBEAT", {"base_mode": 0}, now[0])
+    assert r.phase == "DISARMING"
+    now[0] += 0.5
+    r.observe("HEARTBEAT", {"base_mode": 0}, now[0])
+    assert r.phase == "DISARMING"
+    now[0] += 0.6  # >= 1.0 s post-ACK with 3rd distinct consistent heartbeat
+    r.observe("HEARTBEAT", {"base_mode": 0}, now[0])
     assert r.phase == "DISARMED"
     assert r.disarm_outcome == "confirmed_disarmed"
     r.submit_public(token, MovementIntent(1, now[0], now[0] + 0.25))
