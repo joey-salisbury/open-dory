@@ -220,8 +220,12 @@ def _status_text_and_tone(view: PilotViewState) -> tuple[str, str]:
         return "▲ Unconfirmed Disarm", "danger"
     if state == "Armed":
         return "▲ ARMED", "armed"
+    if state == "Arming":
+        return "◌ Arming…", "armed"
     if state == "Disarming":
         return "◌ Disarming (confirming…)", "armed"
+    if state == "Transition pending":
+        return "▲ Transition Pending", "danger"
     if state == "Ready/disarmed":
         return "● Ready / Disarmed", "ready"
     if state == "Observing":
@@ -534,7 +538,7 @@ class StateCard(QFrame):
         self.simulate_btn.clicked.connect(self.simulate_requested.emit)
         buttons.addWidget(self.simulate_btn)
 
-        self.retry_btn = QPushButton("Retry (F5)")
+        self.retry_btn = QPushButton("Reconnect (F5)")
         self.retry_btn.setObjectName("PrimaryButton")
         self.retry_btn.clicked.connect(self.retry_requested.emit)
         buttons.addWidget(self.retry_btn)
@@ -545,12 +549,13 @@ class StateCard(QFrame):
 
         layout.addLayout(buttons)
 
-        self.observe_btn = QPushButton("Observe Vehicle State (F7)")
+        self.observe_btn = QPushButton("Observe Vehicle State")
         self.observe_btn.setObjectName("SecondaryCta")
         self.observe_btn.setToolTip(
             "Read-only reconnect: zero HTTP control acquisition and zero propulsion commands."
         )
         self.observe_btn.clicked.connect(self.observe_requested.emit)
+        self.observe_btn.hide()
         layout.addWidget(self.observe_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.footnote = QLabel(
@@ -632,19 +637,20 @@ class StateCard(QFrame):
                 title = state
                 body = view.error_detail or view.status_message
                 warning_text = (
-                    "Vehicle physical state UNKNOWN — unavailable is not disarmed."
+                    "Vehicle state UNKNOWN — thrusters may remain engaged. "
+                    "Unavailable is not disarmed."
                 )
             show_warning = True
             show_retry = view.can_retry
-            show_connect = True
-            connect_text = "Reconnect to Dory"
-            show_simulate = True
-            show_recovery = True
+            show_connect = not view.can_retry
+            connect_text = "Connect to Dory"
+            show_simulate = False
+            show_recovery = False
             footnote = (
-                "Automatic disarm recovery is disabled. Reconnect observes "
-                "vehicle state first and keeps controls inhibited if armed so "
-                "you can manually disarm; if thrusters remain active, use "
-                "independent safe intervention."
+                "Reconnect (F5) re-establishes the authorized session and checks "
+                "vehicle state without automatically arming, disarming, or replaying "
+                "commands. Do not handle or disconnect the tether on an actively "
+                "propelling Dory."
             )
         elif recovery_complete:
             eyebrow = "RECOVERY COMPLETE"
@@ -716,11 +722,9 @@ class StateCard(QFrame):
                     "or Connect to Dory to authorize a live session."
                 )
             show_connect = True
-            connect_text = (
-                "Reconnect to Dory" if view.has_attempted else "Connect to Dory"
-            )
+            connect_text = "Connect to Dory"
             show_simulate = True
-            show_recovery = True
+            show_recovery = False
             footnote = (
                 "Launch never arms motors automatically. "
                 "Simulation opens no sockets and sends no hardware traffic."
@@ -1251,7 +1255,14 @@ class VideoViewport(QWidget):
         """Synchronize state card, prep banner, stale banner, overlay, and fullscreen pill."""
         self._last_view = view
         state = view.connection_state
-        live_session = state in ("Ready/disarmed", "Armed", "Observing")
+        live_session = state in (
+            "Ready/disarmed",
+            "Armed",
+            "Arming",
+            "Disarming",
+            "Transition pending",
+            "Observing",
+        )
         preparing = state in ("Initializing", "Requesting telemetry")
         has_frame = self.canvas.has_frame()
         progressive_video = preparing and has_frame and not view.unconfirmed_disarm

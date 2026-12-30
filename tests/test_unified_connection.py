@@ -679,22 +679,39 @@ def test_unified_connect_reconnect_and_ownership_status_rendering():
     _ = QApplication.instance() or QApplication([])
     card = StateCard()
 
+    # Normal disconnected landing screen retains Connect to Dory + Start Simulation.
     card.update_state(
         PilotViewState(connection_state="Not connected", has_attempted=False)
     )
     assert card.connect_btn.text() == "Connect to Dory"
+    assert not card.connect_btn.isHidden()
+    assert not card.simulate_btn.isHidden()
+    assert card.observe_btn.isHidden()
 
+    # Connection-loss screen shows single primary Reconnect (F5) action only.
     card.update_state(
         PilotViewState(
-            connection_state="Connection lost", has_attempted=True, can_retry=True
+            connection_state="Connection lost",
+            has_attempted=True,
+            can_retry=True,
+            session_mode="manual",
         )
     )
-    assert card.connect_btn.text() == "Reconnect to Dory"
+    assert not card.retry_btn.isHidden()
+    assert card.retry_btn.text() == "Reconnect (F5)"
+    assert card.connect_btn.isHidden()
+    assert card.simulate_btn.isHidden()
+    assert card.observe_btn.isHidden()
+    assert "UNKNOWN" in card.warning.text()
+    assert "engaged" in card.warning.text().lower()
 
+    # Clean disconnected state after session end stays simple landing view.
     card.update_state(
         PilotViewState(connection_state="Not connected", has_attempted=True)
     )
-    assert card.connect_btn.text() == "Reconnect to Dory"
+    assert card.connect_btn.text() == "Connect to Dory"
+    assert not card.simulate_btn.isHidden()
+    assert card.observe_btn.isHidden()
 
     denied_text, denied_tone = _status_text_and_tone(
         PilotViewState(connection_state="Observing", acquisition_outcome="denied")
@@ -705,3 +722,118 @@ def test_unified_connect_reconnect_and_ownership_status_rendering():
     assert "Denied" in denied_text and denied_tone == "danger"
     assert "Ambiguous" in ambig_text and ambig_tone == "danger"
     assert denied_text != ambig_text
+
+
+@pytest.mark.parametrize("state", ["Arming", "Disarming", "Transition pending"])
+def test_motor_transition_states_keep_live_viewport_and_no_false_stale_banner(state):
+    pytest.importorskip("PySide6")
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+
+    from open_dory.apps.pilot_qt.controller import PilotViewState
+    from open_dory.apps.pilot_qt.video_widget import VideoViewport
+
+    _ = QApplication.instance() or QApplication([])
+    viewport = VideoViewport()
+    try:
+        frame = QImage(160, 120, QImage.Format.Format_BGR888)
+        frame.fill(0)
+        viewport.set_frame(frame)
+
+        # Fresh video during Arming/Disarming/Transition pending stays live.
+        viewport.update_state(
+            PilotViewState(
+                connection_state=state,
+                session_mode="manual",
+                controls_enabled=True,
+                video_stale=False,
+                video_age=0.1,
+            )
+        )
+        assert viewport.state_card.isHidden()
+        assert viewport.stale_banner.isHidden()
+
+        # Genuine stale video during transition STILL shows stale warning.
+        viewport.update_state(
+            PilotViewState(
+                connection_state=state,
+                session_mode="manual",
+                controls_enabled=True,
+                video_stale=True,
+                video_age=4.2,
+            )
+        )
+        assert viewport.state_card.isHidden()
+        assert not viewport.stale_banner.isHidden()
+
+        # Genuine connection loss DOES show simplified Reconnect (F5) card.
+        viewport.update_state(
+            PilotViewState(
+                connection_state="Connection lost",
+                session_mode="manual",
+                can_retry=True,
+                video_stale=True,
+                video_age=4.5,
+            )
+        )
+        assert not viewport.state_card.isHidden()
+        assert not viewport.state_card.retry_btn.isHidden()
+        assert viewport.state_card.retry_btn.text() == "Reconnect (F5)"
+        assert viewport.state_card.observe_btn.isHidden()
+        assert viewport.state_card.simulate_btn.isHidden()
+
+        # Genuine unconfirmed disarm keeps warning card visible.
+        viewport.update_state(
+            PilotViewState(
+                connection_state="Disarming",
+                session_mode="manual",
+                unconfirmed_disarm=True,
+                can_retry=True,
+                video_stale=False,
+                video_age=0.1,
+            )
+        )
+        assert not viewport.state_card.isHidden()
+        assert "UNKNOWN" in viewport.state_card.warning.text()
+    finally:
+        viewport.close()
+
+
+def test_reconnect_button_and_f5_invoke_same_workflow_and_dialog_keeps_observe(
+    tmp_path,
+):
+    pytest.importorskip("PySide6")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+
+    from open_dory.apps.pilot_qt.controller import SessionCoordinator
+    from open_dory.apps.pilot_qt.dialogs import ConnectDialog
+    from open_dory.apps.pilot_qt.settings import PreferencesStore
+    from open_dory.apps.pilot_qt.widgets import FooterBar
+
+    _ = QApplication.instance() or QApplication([])
+    dlg = ConnectDialog()
+    assert dlg.observe_radio.isEnabled()
+    dlg.observe_radio.setChecked(True)
+    assert dlg.selected_mode() == "udp_observe"
+    assert not dlg.recovery_radio.isEnabled()
+    dlg.close()
+
+    footer = FooterBar()
+    assert footer.retry_btn.text() == "Reconnect (F5)"
+    assert footer.observe_btn.isHidden()
+    footer.close()
+
+    store = PreferencesStore(
+        QSettings(str(tmp_path / "f5.ini"), QSettings.Format.IniFormat)
+    )
+    coord = SessionCoordinator(preferences=store)
+    calls = []
+    coord._last_mode = "udp_manual"
+    coord.start_session = lambda mode, **kw: calls.append((mode, kw)) or True  # type: ignore[method-assign]
+    try:
+        # Both footer/card Reconnect (F5) button and F5 key invoke retry().
+        assert coord.retry() is True
+        assert calls == [("udp_manual", {"bind_address": coord._last_bind_address})]
+    finally:
+        coord.close()

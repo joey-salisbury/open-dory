@@ -45,9 +45,8 @@ _MAPPINGS = (
     ("Arm (disarmed) / Disarm (armed)", "Start", "Enter"),
     ("Explicit disarm", "B (or Esc)", "Escape"),
     ("Toggle lighting (commanded)", "A", "L"),
-    ("Retry connection", "—", "F5"),
+    ("Reconnect", "—", "F5"),
     ("Cancel / Disconnect", "—", "F6"),
-    ("Observe vehicle state (read-only)", "—", "F7"),
     ("Fullscreen toggle", "—", "F11 (or double-click video)"),
 )
 

@@ -249,6 +249,8 @@ class PilotConnection:
                     state = client.motors.status
                     if state.transition.phase == "DISARMING":
                         self.state = "Disarming"
+                    elif state.transition.phase == "ARMING":
+                        self.state = "Arming"
                     elif state.observed_armed is True:
                         self.state = "Armed"
                     elif (
@@ -281,7 +283,7 @@ class PilotConnection:
                     elif not state.fresh:
                         self.state = "Connection lost"
                     else:
-                        self.state = "Disarming"
+                        self.state = "Transition pending"
                 if not resumed:
                     return
             else:
@@ -298,6 +300,8 @@ class PilotConnection:
                 state = client.motors.status
                 if state.transition.phase == "DISARMING":
                     self.state = "Disarming"
+                elif state.transition.phase == "ARMING":
+                    self.state = "Arming"
                 elif state.observed_armed is True:
                     self.state = "Armed"
                 elif (
@@ -307,7 +311,7 @@ class PilotConnection:
                 ):
                     self.state = "Ready/disarmed"
                 elif state.fresh and state.observed_armed is False:
-                    self.state = "Disarming"
+                    self.state = "Transition pending"
                 else:
                     self.state = "Connection lost"
         except Exception as exc:

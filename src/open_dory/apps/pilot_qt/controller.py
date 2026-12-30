@@ -1259,9 +1259,7 @@ class SessionCoordinator(QObject):
         if actions[1] and not self._previous_actions[1]:
             self.cancel_or_disconnect()
         elif sample.focused and not sample.interrupted:
-            if actions[2] and not self._previous_actions[2] and not conn.busy:
-                self.start_observation()
-            elif actions[0] and not self._previous_actions[0] and not conn.busy:
+            if actions[0] and not self._previous_actions[0] and not conn.busy:
                 self.retry()
         self._previous_actions = actions
 
